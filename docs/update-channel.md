@@ -1,6 +1,21 @@
 # Skill update channels: delivering new skill versions after installation
 
-This document asks whether a skill that a user installs once from skillberry-store (SBS) can later be
+**Status.** This document has four parts:
+
+- **Part I (§1–§9) — research.** The original survey of delivery venues and their update support. Its
+  recommendations (§5–§7) are **superseded** by Part II, but its findings stand.
+- **Part II (§10) — interim design.** The converged decisions, valid under the stated assumptions.
+- **Part III (§11) — detailed design** of the interim design.
+- **Part IV (§12) — implementation plan**, in stages.
+
+The design and plan are written against `main` at `da481ee`. The files Part I cites are identical on
+`main` and on `sbs_opt`, where the research was done.
+
+---
+
+# Part I — Research
+
+This part asks whether a skill that a user installs once from skillberry-store (SBS) can later be
 updated to a newer version without a second installation. It answers three questions:
 
 1. **Which venues deliver a stored skill to an agent?** (§2)
@@ -83,7 +98,7 @@ Two other observations matter for update policy:
   `checked` / `approved`, [lifecycle.py](../src/skillberry_store/modules/lifecycle.py)), and search
   can filter on it. HEAD resolution ignores it. An update channel that follows HEAD will deliver an
   unvetted re-import as soon as it lands.
-- **The artifact-evolution design** ([artifact_evolution_store.md §34](design/artifact_evolution_store.md))
+- **The artifact-evolution design** (`docs/design/artifact_evolution_store.md` §34, on branch `sbs_opt`)
   replaces UUIDs with `content_digest` (the git tree hash of the served tree) and has HEAD move only
   by compare-and-set to a *promoted* snapshot (§26 item 6, G3/G4). Everything recommended here is
   compatible with that design and gets simpler under it (§5.5).
@@ -548,7 +563,7 @@ for every mounted or served skill.
    is offered at all on stores where untrusted imports land.
 2. **Who promotes?** A human, the evaluator plugin when the evidence passes, or the kagenti approver.
    This is the same question as the HEAD-means-promoted point in
-   [artifact_evolution_store.md §26](design/artifact_evolution_store.md).
+   `docs/design/artifact_evolution_store.md` §26 (branch `sbs_opt`).
 3. **Does a member-tool edit count as a new skill version?** It changes the delivered bytes, so the
    digest says yes. Under §34 (G5) aggregates pin member snapshots, so a tool edit reaches a skill
    only when the skill adopts it. If that model is adopted, the event fan-out in §6.4 #2 shrinks to
@@ -566,12 +581,758 @@ for every mounted or served skill.
 
 ## 9. Sources
 
-- SBS code at commit `7ba9907` (branch `sbs_opt`); file links inline.
+- SBS code at commit `7ba9907` (branch `sbs_opt`); the cited files are unchanged on `main` at
+  `da481ee`. File links inline.
 - [docs/design/npx.md](design/npx.md): the npx protocol, lockfile and update behaviour, verified
   against `skills@1.6.0`.
 - `skills@1.7.0` CLI bundle (`node_modules/skills/dist/cli.mjs` in the local npx cache):
   - `runUpdate`;
   - `parseUpdateOptions` / `resolveUpdateScope` (lines 7039-7075);
   - the command dispatch (lines 8398-8401).
-- [docs/design/artifact_evolution_store.md §34](design/artifact_evolution_store.md): the target
+- `docs/design/artifact_evolution_store.md` §34 (branch `sbs_opt`): the target
   identity and pointer model.
+
+---
+
+# Part II — Interim design
+
+## 10. Interim design
+
+This part records what was decided after the research. It replaces the recommendations in §5–§7. It
+holds **only while the assumptions in §10.1 hold**. §10.4 says what to revisit when one of them
+changes.
+
+### 10.1 Assumptions
+
+| # | Assumption | Consequence |
+|---|---|---|
+| **A1** | **Every new version is approved when it is admitted.** There is no separate promotion step | The latest version of a name (HEAD) is the released version. No `stable` pointer is needed (§5.2 #2 is dropped). Admission is the only gate: checks must run before a create, not after |
+| **A2** | **In-place updates exist today and will be removed later, for every object kind** | Until they are removed, a version's content can change under a fixed UUID: through `PUT` on the skill, or on one of its tools or snippets. Change detection must therefore compare *content*, not only UUIDs (§11.3). Once they are removed, the digest check finds nothing to do for a pinned UUID, and refreshes triggered by tool or snippet events become unnecessary |
+| **A3** | **A new version of a skill is created under the same name** (re-import, re-create) | "Newer version of this skill" means "new HEAD of this name". Optimizer output stored as `<name>_optimized` is a different skill, not an update, and stays that way |
+| **A4** | **Agents load skill files when they load the skill**, usually at session start | Mounted files change immediately, but an agent sees the change on its next load. SBS does not signal agents to reload, except through MCP list-changed notifications (§11.7.4) |
+
+### 10.2 Decisions per venue
+
+| Venue | Update channel | Change in SBS |
+|---|---|---|
+| **npx** (V8) | Installs by name. `npx skills update` is manual; a scheduled `npx skills update -y` is transparent | **None** |
+| **REST / `sbs` CLI / SDK** (V1–V4) | Pull by name returns the latest version. The caller decides when to pull again | **None** |
+| **Control MCP** (V5) | Each call reads the latest version | **None** |
+| **vNFS: WebDAV and NFS** (V7) | **The selector decides**: `skill_name` follows the name's HEAD; `skill_uuid` pins that version. Policy is `auto` or `notify` | Follow mode, refresh on change, atomic swap, persisted served state, an apply action, GUI |
+| **vMCP** (V6) | Same rule as vNFS | Same as vNFS, plus a tool and prompt swap inside the running server, list-changed notifications, and a fix for the restart bug (§3.4) |
+
+### 10.3 Rules
+
+- **R1. The selector decides whether a server follows.**
+  - `skill_name` means follow: serve whatever the name currently resolves to.
+  - `skill_uuid` means pinned: serve exactly that version.
+  - The two are mutually exclusive. There is no separate `follow` flag, so "follow, but starting
+    from an older UUID" cannot be expressed. It was never meaningful: the first refresh would move
+    the server to HEAD anyway.
+- **R2. Policy.** `update_policy` is `auto` (the default) or `notify`.
+  - `auto` applies a change as soon as it is detected.
+  - `notify` records the change as *pending*, shows it in the API and the GUI, and applies it only
+    when someone calls *apply-update*.
+  - There is no `pinned` policy: pinning is what `skill_uuid` means.
+- **R3. The policy covers both kinds of change.** A pinned server can still see its version change
+  in place (A2), so the policy applies to that case too. After A2's removal, a pinned server never
+  changes.
+- **R4. Removal is applied immediately, whatever the policy.** If the version being served no longer
+  exists, the server moves on at once:
+  - a follower moves to the new HEAD, which is the previous version, so deleting the HEAD acts as a
+    rollback;
+  - if the name is gone, the follower serves nothing and reports `skill_not_found`.
+
+  `notify` never keeps content exposed after the store has deleted it.
+- **R5. One name lookup.** Every venue resolves a name through the skill handler's `name_cache`.
+  That is the same lookup `GET /skills/{name}` and the npx index already use.
+- **R6. Change is detected by a digest of the served content,** not by UUIDs or timestamps (§11.3).
+- **R7. The served state is stored apart from the selector.** `served_uuid` and `served_digest` are
+  written only when a change is applied. That way a restart can never apply a pending `notify`
+  change silently.
+- **R8. Dependents.**
+  - A pinned server keeps registering a dependency on its skill, as today, so that skill cannot be
+    deleted while it is served.
+  - A following server registers no dependency, so versions of its line can be deleted freely, and
+    R4 handles the deletion.
+
+### 10.4 When to revisit
+
+| If this changes | Do this |
+|---|---|
+| A1: approval is separated from admission | Add a promoted pointer per line. The selector becomes `skill_name` plus an optional pointer, and the default stays HEAD. Because every name lookup goes through one function (R5), this is a single change |
+| A2: in-place updates are removed | Delete the tool and snippet event subscriptions (§11.4). The digest check stays as a cheap safety net |
+| A3: the optimizer gains "publish as a new version" | Nothing in this design changes. Its results start arriving at followers automatically |
+
+---
+
+# Part III — Detailed design
+
+## 11. Detailed design
+
+### 11.1 Data model
+
+**Request fields.** Two fields are added to both `VnfsSchema`
+([vnfs_schema.py](../src/skillberry_store/schemas/vnfs_schema.py)) and `VmcpSchema`
+([vmcp_schema.py](../src/skillberry_store/schemas/vmcp_schema.py)):
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `skill_name` | `Optional[str]` | `None` | The name to follow. Mutually exclusive with `skill_uuid` |
+| `update_policy` | `UpdatePolicy` (`"auto"` \| `"notify"`) | `"auto"` | §10.3 R2 |
+
+**Shared definitions.** A new module, `src/skillberry_store/schemas/skill_binding.py`, holds what
+both schemas share:
+
+- the `UpdatePolicy` string enum;
+- `validate_skill_binding(skill_uuid, skill_name)`. It accepts zero or one selector, because a server
+  with no skill is valid today. It rejects both selectors together, and it rejects a `skill_uuid`
+  value that is not a UUID.
+
+The schemas call it from a pydantic `model_validator`. Because `create` and `update` take the schema
+as query parameters, a violation surfaces as FastAPI's standard 422 before any service code runs.
+
+**A name in `skill_uuid`.** vMCP accepts this today, and only by accident (§3.4). It is handled for
+backward compatibility rather than rejected:
+
+- **On create and update**, the service resolves the name once, stores the resolved UUID, and logs a
+  deprecation warning. The record is pinned. This preserves today's behaviour at create time, which
+  also resolved the name once.
+- **On load**, a legacy record whose `skill_uuid` is not a UUID is migrated the same way: resolved
+  through `name_cache`, rewritten, and logged. This fixes the restart bug.
+
+Because of this, `validate_skill_binding` rejects a non-UUID `skill_uuid` only for vNFS, which has
+never accepted one. For vMCP the service performs the conversion instead.
+
+**Stored state.** The following fields are written by the service only. They are deliberately **not**
+schema fields, so a client cannot set them through the query-parameter schema:
+
+| Field | Meaning |
+|---|---|
+| `served_uuid` | The skill version currently served |
+| `served_digest` | The digest of the served content (§11.3) |
+| `served_at` | ISO 8601 time of the last apply |
+| `pending_uuid`, `pending_digest` | A detected change not yet applied (`notify` only). `null` when nothing is pending |
+| `follow_status` | `"ok"`, or `"skill_not_found"` when the selector resolves to nothing |
+
+`update` passes the whole record to `write_dict` (§3.5), so it must carry this state over. It
+recomputes the state anyway, because an update restarts the server.
+
+**Field selection.** Add the new fields to `VNFS_FIELD_TAGS` and `VMCP_FIELD_TAGS` in
+[field_selection.py](../src/skillberry_store/services/field_selection.py):
+
+- `skill_name`, `update_policy`, `follow_status` and `pending_uuid` in the `narrow` preset, so the
+  list pages can show a badge;
+- the rest in `wide` and `full`.
+
+### 11.2 Resolving the selector
+
+A new module, `src/skillberry_store/modules/skill_binding.py`, is used by the server managers when
+they load servers and by the services. It lives in `modules/` because the managers run before the
+service registry exists. They are constructed as arguments to `initialize_services`
+([server.py:293-296](../src/skillberry_store/fast_api/server.py#L293-L296)), so this module must use
+object handlers only, as the managers already do.
+
+```python
+def resolve_binding(record: dict, skills_handler) -> Optional[str]:
+    """The skill uuid this server should serve now, or None."""
+    if record.get("skill_name"):
+        return skills_handler.name_cache.get_head(record["skill_name"])   # R5
+    uuid = record.get("skill_uuid")
+    return uuid if uuid and skills_handler.object_exists(uuid) else None
+
+def is_following(record: dict) -> bool: ...
+def migrate_legacy_skill_uuid(record: dict, skills_handler) -> bool: ...   # §11.1, for load_servers
+```
+
+The npx publisher's `is_head` and `head_skills` already read `name_cache`. Both venues therefore agree
+on what "the latest version of a name" is, by construction.
+
+### 11.3 Digest of the served content
+
+Each venue hashes **exactly what it serves**. That gives two properties:
+
+- a change that does not affect the served content (tags, `state`, `extra`) triggers no refresh;
+- every change that does affect it is caught, including in-place edits and member edits (A2).
+
+The npx archive digest is not reused, because the bytes differ:
+
+- npx renames the frontmatter `name` to the slug;
+- npx strips the `<name>/` prefix;
+- npx adds `metadata`.
+
+**vNFS.** A new function, `tree_digest(files: Dict[str, bytes]) -> str`, goes in
+[exporter.py](../src/skillberry_store/tools/anthropic/exporter.py), next to `build_deterministic_zip`.
+It returns `"sha256:" + sha256(build_deterministic_zip(files))`.
+
+- `files` is the output of `_build_file_structure(skill, tools, snippets, tool_modules)`, the same
+  mapping `export_skill_to_directory` writes.
+- Split `export_skill_to_directory` into "build `files`" and "write `files`", so that one build feeds
+  both the digest and the write.
+- The marker file (§11.6.3) is added *after* hashing, so it is not part of the digest.
+
+**vMCP.** A new function, `surface_digest(tool_manifests, tool_modules, snippets) -> str`, goes in
+[vmcp_server.py](../src/skillberry_store/modules/vmcp_server.py). It hashes the canonical JSON
+(`sort_keys=True`, compact separators) of:
+
+- **for each tool**, sorted by name: an allowlist of the manifest fields that shape the MCP tool or
+  its execution, plus the tool's module source. The allowlist is `name`, `description`, `params`,
+  `returns`, `packaging_format`, `packaging_params`, `module_name` and `dependencies`. Confirm it
+  against `tool_dict_to_mcp_tool` and the executor when implementing, and pin it with a unit test.
+- **for each snippet**, sorted by name: `name`, `description` and `content`.
+
+An allowlist is used rather than a denylist so that a new metadata field cannot cause spurious
+refreshes.
+
+**Inputs.** Both digests are computed from the inputs the manager already gathers:
+
+- vNFS: `VirtualNfsServerManager._resolve_skill`
+  ([vnfs_server_manager.py:203](../src/skillberry_store/modules/vnfs_server_manager.py#L203));
+- vMCP: `_load_manifests` and the snippet source.
+
+Startup and event-driven refreshes therefore hash identical inputs. Two different gathering paths
+could disagree and cause a spurious refresh after every boot.
+
+### 11.4 What triggers a check
+
+A new module, `src/skillberry_store/modules/skill_follow.py`, provides
+`register_follow_handlers(vnfs_service, vmcp_service)`.
+
+**Where it is called.** [server.py](../src/skillberry_store/fast_api/server.py) calls it right after
+`initialize_services` and **before** `PluginLoader` is constructed. The loader attributes handlers to
+plugins by diffing the handler registry around plugin import (`_handler_snapshot`,
+[loader.py:121-127](../src/skillberry_store/plugins/loader.py#L121-L127)). Handlers registered
+earlier stay unowned, so they always run and run with no ambient subject. They read through object
+handlers and services directly, never through `StoreAPI`, which is the rule for identity-less code
+(the [events.py](../src/skillberry_store/plugins/events.py) docstring and the [publish_api.py](../src/skillberry_store/fast_api/publish_api.py) handler rules).
+
+**Subscriptions**, using the `on_content_*` decorators called as functions:
+
+| Event | Affected servers |
+|---|---|
+| `content_added:skill` *u* | followers of `name(u)`, plus any server with `served_uuid == u` |
+| `content_updated:skill` *u* | the same as above. This covers an in-place edit, and a rename, where the follower of the old name sees `skill_not_found` |
+| `content_deleted:skill` *u* | servers with `served_uuid == u` (R4). The record is gone, so these are found by served UUID, not by name |
+| `content_updated:tool` *t* / `content_updated:snippet` *s* | servers whose `served_uuid` is one of the skills that depend on *t* or *s*, found through `dependency_manager.get_dependents` on the tool or snippet handler (A2; removable later) |
+
+Tool and snippet *deletion* needs no subscription: deleting a tool or snippet that a skill references
+already fails with 409 (`ObjectInUseError`).
+
+**Finding affected servers.** Each manager scans its in-memory runtime servers; each runtime object
+carries its selector and served state. There are few servers, so there is no separate index to keep
+consistent.
+
+**Running the check.** The handler is async. It runs each affected server's `reconcile` in a worker
+thread (`asyncio.to_thread`), because exporting and writing files block.
+
+**Coalescing.** An import emits several events. A per-server "dirty" flag ensures that at most one
+reconcile runs per server at a time and at most one more is queued. The digest comparison makes a
+redundant reconcile cheap.
+
+**Ordering.** The services emit an event *after* updating `name_cache` and the dependents
+([skills_service.py:216-234](../src/skillberry_store/services/skills_service.py#L216-L234)), so a
+reconcile always sees the new HEAD.
+
+**Gaps, by design:**
+
+- `emit_event` skips handlers when no event loop is running (synchronous callers, unit tests). Unit
+  tests call `reconcile` directly.
+- `/admin/restore` and purge emit no events. After a restore, reconciliation happens when the servers
+  next load. This matches today's behaviour, since restore does not reload servers either.
+
+### 11.5 Reconcile
+
+This is one service method per venue, `VnfsService.reconcile(uuid)` and `VmcpService.reconcile(uuid)`,
+run under the record's `handler.write_lock(uuid)`:
+
+```text
+record  = read_dict(uuid)
+target  = resolve_binding(record)                       # §11.2
+if target is None:                                      # R4: name gone / pinned skill gone
+    apply(empty surface); follow_status = skill_not_found; clear pending; persist; return
+inputs  = gather(target); digest = venue_digest(inputs) # §11.3
+if (target, digest) == (served_uuid, served_digest):
+    clear pending if set; persist if changed; return "noop"
+served_gone = served_uuid is not None and not skills_handler.object_exists(served_uuid)
+if policy == auto or served_uuid is None or served_gone:      # first build, or R4
+    apply(target, inputs, digest); return "applied"
+if (pending_uuid, pending_digest) != (target, digest):
+    set pending; persist; log; (vMCP) send notifications/message; return "pending"
+return "noop"
+```
+
+`apply` builds the new surface, swaps it in atomically (§11.6, §11.7), and persists `served_uuid`,
+`served_digest`, `served_at` and `follow_status = "ok"`. It also clears the pending fields.
+
+**apply-update** (§11.8) runs the same steps with the policy forced to `auto`. It applies *what the
+selector resolves to now*, which may be newer than the recorded pending change. Its response says
+what was applied.
+
+**Restart** (`load_servers`):
+
+- Under `auto`, or when the record has no `served_uuid`: build from `target`.
+- Under `notify`: build from `served_uuid` if that version still exists. Then compare with `target`
+  and record any pending change.
+- **Limitation (A2):** if `served_uuid` was edited in place while SBS was down, its old bytes no
+  longer exist. SBS serves the current bytes, updates `served_digest` and logs a warning. The
+  limitation disappears when in-place updates are removed.
+
+**Create, update and start** finish with `reconcile`, which takes the first-build branch. `served_*`
+is therefore set from the start.
+
+**Metrics.** Prometheus counters `sts_service_vnfs_reconcile_counter{result}` and
+`sts_service_vmcp_reconcile_counter{result}`, where `result` is one of `applied`, `pending`, `noop`,
+`not_found` or `error`. They follow the counter style already in each service.
+
+### 11.6 vNFS runtime
+
+#### 11.6.1 Version directories
+
+`VirtualNfsServer` keeps its `tempfile.mkdtemp` root and writes each applied version into a fresh
+subdirectory, `root/v<N>/`. After a swap, the previous directory is kept until the next swap, so
+reads already in progress can finish; older ones are deleted. `export_path` (reported by `GET`) is
+the current version directory. `refresh()` is replaced by:
+
+- `apply(files, marker)`: write the files, then swap;
+- `swap(path)` on the backend.
+
+`refresh()` is never called today (§3.5), so nothing else depends on it.
+
+`FilesystemServerBackend` gains an abstract `swap(export_path: str)`.
+
+#### 11.6.2 Backends
+
+**WebDAV.** A `SwappableFilesystemProvider(FilesystemProvider)`, whose `swap` assigns
+`root_folder_path`. wsgidav 4.3.3's `_loc_to_file_path` reads that attribute on every request, and a
+single attribute assignment is atomic in CPython. A unit test asserts that the method still reads
+it, so a wsgidav upgrade that changes this fails loudly.
+
+**NFS.** ShenanigaNFS calls the filesystem factory **once per mount**
+(`FileSystemManager.mount_fs_by_root`), so every mounted client holds its own `PathFS` snapshot:
+
+- `PathFS.__init__` registers each instance in a `weakref.WeakSet` on the backend.
+- `swap` schedules `replace_tree(path)` for each instance on the backend's event loop
+  (`loop.call_soon_threadsafe`, waiting on a future). That keeps every filesystem mutation on the
+  thread that serves NFS.
+- `replace_tree` removes every child of the root (`remove_entry`), repopulates from `path`, and runs
+  `sanity_check()`.
+- The factory reads the current path, so new mounts see the current version.
+
+Why this is safe:
+
+- **Old handles fail cleanly.** `SimpleFS._gen_fileid` only counts up, so a handle to a removed file
+  never resolves to a different file. It returns a stale-handle error instead. Stale handles are
+  acceptable; serving the wrong file would not be.
+- **Mounts survive.** The root directory entry, and so the mount itself, survives the swap.
+
+A **restart** (`PUT`, or an SBS restart) still creates a new HMAC secret and invalidates all handles,
+which is today's behaviour. Persisting the secret would not help: fileids are reassigned on restart,
+so a reused handle could point at a different file. Clients must remount after a restart; document
+this.
+
+#### 11.6.3 The version marker
+
+Each version directory carries `.sbs-version.json` at its root, next to `<skill-name>/`:
+
+```json
+{"skill_name": "pdf", "skill_uuid": "…", "content_digest": "sha256:…",
+ "served_at": "…", "binding": "follow" }
+```
+
+`binding` is `"follow"` or `"pinned"`. Agents look for skill directories, so a dotfile at the mount
+root is ignored, and the user can see which version is mounted. The marker is not part of the digest
+(§11.3).
+
+### 11.7 vMCP runtime
+
+#### 11.7.1 Swapping the served tools and prompts
+
+`VirtualMcpServer.replace_surface(tool_uuids, snippet_uuids)` makes the change in place, with no
+restart and no port rebinding:
+
+- It loads the new manifests into a **new** dict, then rebinds `self._tool_manifests`. `invoke_tool`
+  reads the manifest once per call (the pin at
+  [vmcp_server.py:645-652](../src/skillberry_store/modules/vmcp_server.py#L645-L652)), so a call
+  already running finishes on the old manifest.
+- It replaces FastMCP's registrations on the server's own loop (`self._loop.call_soon_threadsafe`),
+  or directly when the server has no transport (in-process mode). For tools it calls
+  `ToolManager.remove_tool`/`add_tool`; for prompts it replaces the `PromptManager._prompts` mapping.
+  FastMCP answers `tools/list` and `prompts/list` from these managers on every request, so the next
+  list call returns the new surface.
+- The two touch points into FastMCP's internals are `_tool_manager` and `_prompt_manager._prompts`.
+  They are isolated in two helpers and pinned by a unit test against the installed `mcp` (1.29.0).
+- If the helpers find the internals missing after an upgrade, the fallback is a restart on the same
+  port. The test makes that drift visible.
+
+Restarting on every update was rejected as the primary mechanism. Rebinding a port right after
+`stop()` can fail on sockets still in `TIME_WAIT`. `_is_port_available` binds without
+`SO_REUSEADDR`, so a refresh would then move the server to a different port and break every client.
+
+#### 11.7.2 Restart bug fix
+
+`load_servers` resolves through `resolve_binding` (§11.2) instead of
+`skills_handler.read_dict(skill_uuid)`, and runs `migrate_legacy_skill_uuid` first. A vMCP whose
+record holds a name now comes back with its tools after a restart.
+
+#### 11.7.3 What vMCP serves
+
+vMCP still serves tools and prompts only, not `SKILL.md`; that is out of scope. A version that
+changes only the skill's instructions produces the same `surface_digest`, which is correct, because
+nothing vMCP serves changed.
+
+#### 11.7.4 List-changed notifications
+
+This is best-effort and ships in a separate stage:
+
+- **Track sessions.** Wrap the server's list and call handlers to record
+  `request_context.session` in a `WeakSet`.
+- **After a swap,** call `send_tool_list_changed()` and `send_prompt_list_changed()` on each tracked
+  session. These are coroutines, so they are scheduled on the server's loop.
+- **In `notify` mode,** a pending change sends `notifications/message`, level `info`, naming the
+  pending version.
+- **Failures are ignored.** A session that has disconnected or raises is skipped.
+- **Clients that ignore list-changed** see the change on their next list call or reconnect.
+
+### 11.8 API
+
+| Change | Detail |
+|---|---|
+| Create and update for both venues | accept `skill_name` and `update_policy`. The create response adds `served_uuid` and `follow_status` |
+| GET, list and search for both venues | return the stored-state fields (§11.1), subject to field selection |
+| **New:** `POST /vnfs_servers/{uuid_or_name}/apply-update` | `@requires("vnfs_servers", "update")`, `x-cli-name: "apply-vnfs-server-update"`, `x-mcp-tool: True`. Returns `{applied, served_uuid, served_digest, follow_status}`. 404 for an unknown server. With nothing pending it returns 200 with `applied: false` |
+| **New:** `POST /vmcp_servers/{uuid_or_name}/apply-update` | the same, with `vmcp_servers` and `apply-vmcp-server-update` |
+
+**ACL.** Both endpoints reuse the existing `update` verb, so no ACL config file changes. The RBAC
+audit needs the `@requires` markers, which the table includes.
+
+**CLI.** The two commands are generated from `x-cli-name`. The names collide with nothing reserved
+(`test_cli_command_names.py`). Add them to the vMCP and vNFS sections of [docs/cli.md](cli.md).
+
+**SDK.** It is regenerated from `/openapi.json` (`make generate-sdk`). The Python e2e tests here use
+`httpx` directly, as the existing vNFS and vMCP e2e tests do, so they do not depend on regenerating
+the SDK. Regenerate it in the final stage.
+
+### 11.9 GUI
+
+Today the vNFS and vMCP pages create, view and edit a server for a **specific skill UUID**:
+
+- the create dialogs pick a skill from `skillsApi.list` and send `skill_uuid` (`handleSelectSkill`,
+  [VNFSServersPage.tsx:193-207](../src/skillberry_store/ui/src/pages/VNFSServersPage.tsx#L193-L207),
+  and the same in `VMCPServersPage.tsx`);
+- `VMCPServerDetailPage` edits `skill_uuid`.
+
+`skillsApi.list` returns **every version** (no HEAD filter), so the picker can show one name several
+times. The GUI gains:
+
+**1. `SkillBindingPicker`**, a new component in `src/skillberry_store/ui/src/components/`, used by
+both create dialogs and by the edit form on both detail pages:
+
+- A choice between two modes, built from the PatternFly `Radio` the vNFS page already uses for the
+  protocol:
+  - **"Follow the latest version of a skill (by name)"**, the default;
+  - **"Pin a specific version"**.
+- **Follow mode** lists *names*: the deduplicated names of `skillsApi.list`. It sends `skill_name`.
+- **Pin mode** lists versions with their UUID and `created_at`, newest first, with the current HEAD
+  marked "latest". It sends `skill_uuid`.
+- An **update policy** control (`auto` / `notify`), with the help text "Notify: changes wait for you
+  to apply them".
+- Picking a skill still pre-fills the server name and description, as today.
+
+**2. `ServedVersionPanel`**, a new component on both detail pages, showing:
+
+- the binding ("Follows **pdf**" or "Pinned to **pdf** @ `uuid`") and the policy;
+- the served version (UUID, short digest, `served_at`) and a link to that skill version;
+- `follow_status = skill_not_found` as a warning ("No skill named **pdf** exists; serving nothing");
+- when something is pending, an info alert ("A newer version is available") with an **Apply update**
+  button that calls `apply-update`. The button is disabled when the user lacks `update` on the
+  resource, following the `_editable` pattern the npx publish card uses
+  ([NpxInstallCommand.tsx](../src/skillberry_store/ui/src/components/NpxInstallCommand.tsx)).
+
+**3. On the list pages,** a "Follows" or "Pinned" label per row, and an "Update available" label when
+`pending_uuid` is set. Both come from fields in the `narrow` preset (§11.1).
+
+**4. Types and API client:**
+
+- in `types/index.ts`, the new fields on `VMCPServer` and `VNFSServer`;
+- in `services/api.ts`, `applyUpdate` on `vmcpApi` and `vnfsApi`, and `skill_name` and
+  `update_policy` passed through `create` and `update`.
+
+**5. Detail pages** stop fetching `skillsApi.get(server.skill_uuid)` for followers and fetch
+`served_uuid` instead.
+
+### 11.10 What does not change
+
+- npx, REST, CLI, SDK and Control MCP behaviour (§10.2);
+- the binary visibility model and the ACL config files;
+- pinned servers (`skill_uuid`), except that in-place edits now reach them according to their policy
+  (R3);
+- tool and snippet storage, and skill versioning.
+
+---
+
+# Part IV — Implementation plan
+
+## 12. Implementation plan
+
+### 12.1 Working rules (apply to every stage)
+
+- **Branch:** `update-channel`, tracking `fork/update-channel`. It is based on `main` (`da481ee`).
+  Each stage ends with one or more commits, each pushed (`git push`) immediately after it is made.
+- **Environment:** `source .venv/bin/activate` before every `make` or `python` command.
+- **Definition of done for a stage:**
+  1. The stage's code and its unit and e2e tests are written.
+  2. `make test` passes: the whole suite, old and new tests, including e2e (~10 minutes; run it in
+     the background).
+  3. For stages that touch the UI: `make ui-typecheck` and `make ui-test` pass, and so does
+     `npm run test:e2e` in `src/skillberry_store/ui` for Playwright specs added by the stage.
+  4. `make lint` passes. `black` covers `modules`, `tools`, `fast_api` and `utils`. `services/` is
+     not linted; do not reformat it as a drive-by.
+  5. Commit and push.
+- **Locations follow the existing layout:**
+
+  | Kind of file | Location |
+  |---|---|
+  | Schemas | `src/skillberry_store/schemas/` |
+  | Runtime pieces | `src/skillberry_store/modules/` |
+  | Business logic | `src/skillberry_store/services/` |
+  | Routes | `src/skillberry_store/fast_api/` |
+  | Pure helpers | `src/skillberry_store/tools/` |
+  | Unit tests | `src/skillberry_store/tests/{modules,services,fast_api,tools}/`. There is no `tests/schemas/`; schema tests go in `tests/services/`, as `test_field_selection.py` does |
+  | Python e2e tests | `src/skillberry_store/tests/e2e/` (session `run_sbs` fixture, `httpx` against `localhost:8000`, as in `test_vnfs_api.py`) |
+  | UI component tests | next to the component (`*.test.tsx`, vitest) |
+  | Playwright specs | `src/skillberry_store/ui/e2e/` |
+
+- **Docs and changelog:** each stage that changes behaviour adds its entry under `## Unreleased` in
+  `CHANGELOG.md` (structure guarded by `tests/test_changelog.py`). Nothing here is breaking. The one
+  behaviour change, a name in vMCP's `skill_uuid` becoming a pinned UUID (stage 1), is called out
+  there.
+
+### 12.2 Stages
+
+#### Stage 0: design (this document)
+
+Commit the research and Parts II–IV, and push. **Done.**
+
+#### Stage 1: selector, policy and stored state, with no refresh yet
+
+*Implements §11.1, §11.2, §11.5 (first build only), §11.7.2 and the API fields in §11.8.*
+
+- **Schemas.**
+  - Add `schemas/skill_binding.py`: `UpdatePolicy` and `validate_skill_binding`.
+  - Add `skill_name` and `update_policy` to `VnfsSchema` and `VmcpSchema`, with a `model_validator`.
+- **Resolution.** Add `modules/skill_binding.py`: `resolve_binding`, `is_following`,
+  `migrate_legacy_skill_uuid`.
+- **Services.** `VnfsService` and `VmcpService`:
+  - `create`, `update` and `start` resolve through `resolve_binding`;
+  - they register a dependent **only** for pinned servers (R8);
+  - they compute and persist `served_uuid`, `served_digest`, `served_at` and `follow_status`;
+  - they convert a name in `skill_uuid` to a pinned UUID with a deprecation warning (vMCP), and carry
+    the stored state over on `update`.
+- **Digests.** Add `tree_digest` in `exporter.py` and split `export_skill_to_directory` into build
+  and write. Add `surface_digest` in `vmcp_server.py`.
+- **Managers.** `load_servers` for both venues resolve through `resolve_binding` and migrate legacy
+  records. This is the vMCP restart-bug fix.
+- **Field selection.** Add the new fields to `VNFS_FIELD_TAGS` and `VMCP_FIELD_TAGS`.
+- **Unit tests:**
+  - `tests/services/test_skill_binding_schema.py`: mutual exclusion; a non-UUID `skill_uuid` is rejected for
+    vNFS; no selector is accepted.
+  - `tests/modules/test_skill_binding.py`: name → HEAD, after a second create under the same name;
+    unknown name → `None`; pinned UUID; migrating a legacy record.
+  - `tests/tools/test_exporter_tree_digest.py`:
+    - the digest is deterministic;
+    - an in-place change to description, snippet content or a tool module changes it;
+    - changes to `tags`, `state` or `extra` do not;
+    - it equals the hash of what `export_skill_to_directory` writes.
+  - `tests/modules/test_vmcp_surface_digest.py`: the same properties for the allowlisted fields.
+  - Extend `tests/services/test_vnfs_service.py` and `test_vmcp_service.py`:
+    - a follower has no dependent, and a pinned server has one;
+    - the stored state is set on create;
+    - a name in vMCP's `skill_uuid` is converted.
+  - Extend `tests/modules/test_vmcp_server.py` (or the manager's tests): a legacy record with a name
+    in `skill_uuid` loads with its tools.
+- **e2e:** new `tests/e2e/test_skill_follow.py`:
+  - create a vNFS and a vMCP with `skill_name`: `served_uuid` equals the HEAD's UUID, and
+    `follow_status` is `ok`;
+  - create with both selectors: 422;
+  - deleting the followed skill's HEAD is no longer blocked (not 409), while deleting a pinned
+    server's skill is still 409.
+- **Commit:** "Bind vNFS and vMCP servers to a skill name or a pinned UUID".
+
+#### Stage 2: automatic refresh for vNFS over WebDAV
+
+*Implements §11.4, §11.5 (`auto`), §11.6.1, the WebDAV half of §11.6.2, and §11.6.3.*
+
+- **Follow handlers.** Add `modules/skill_follow.py` with `register_follow_handlers` and the per-server
+  coalescing. Call it in `server.py` after `initialize_services` and before `PluginLoader`.
+- **Reconcile.** Add `VnfsService.reconcile`, plus a manager hook to find affected servers (§11.4
+  table).
+- **Runtime.** In `vnfs_server.py`: version directories, `apply`, `SwappableFilesystemProvider`,
+  `swap` on the backend ABC (NFS stubs to a restart here and is replaced in stage 3), and the
+  `.sbs-version.json` marker.
+- **Metrics.** The reconcile counter.
+- **Unit tests:**
+  - `tests/modules/test_skill_follow.py`: maps each event type to the affected servers, using fake
+    managers; coalesces a burst of events into at most two reconciles.
+  - `tests/services/test_vnfs_service.py`: `reconcile` returns `noop` for an unchanged digest,
+    `applied` for a new HEAD, `applied` for an in-place edit of a pinned UUID, and `not_found` with
+    an empty tree when the name is deleted.
+  - `tests/modules/test_vnfs_server.py`:
+    - a swap is atomic, so a reader sees either the old tree or the new one in full;
+    - files removed upstream disappear;
+    - the previous version directory is kept for one swap;
+    - the marker's contents.
+  - A pin test that `FilesystemProvider._loc_to_file_path` reads `root_folder_path`.
+- **e2e** (`test_skill_follow.py`), reading `SKILL.md` over WebDAV with `httpx` as
+  `test_vnfs_server_webdav_accessibility` does, and polling with a deadline:
+  - **new version:** a second `POST /skills/` under the same name; the follower serves the new
+    content, and `served_uuid` changes;
+  - **in-place edit:** `PUT /skills/{name}` with a new description; the follower's and the pinned
+    server's `SKILL.md` both change, and `served_uuid` stays the same;
+  - **member edit:** `PUT` on one of the skill's tools; the tool's file in the tree changes;
+  - **pinned stays pinned:** a new version under the same name leaves the pinned server unchanged;
+  - **rollback:** deleting the new HEAD makes the follower serve the previous version;
+  - **gone:** deleting the last version gives `follow_status = skill_not_found` and an empty tree.
+- **Commit:** "Refresh followed and in-place-edited skills on vNFS WebDAV servers".
+
+#### Stage 3: live refresh over NFS
+
+*Implements the NFS half of §11.6.2.*
+
+- `ShenanigaNFSBackend`: the `WeakSet` of `PathFS` instances, `replace_tree`, `swap` on the backend
+  loop, and a factory that reads the current path.
+- **Unit tests** (`tests/modules/test_vnfs_server.py`), driving `PathFS` in-process:
+  - after `replace_tree`, `lookup` finds the new files;
+  - removed fileids resolve to `None`;
+  - fileids are never reused;
+  - `sanity_check` passes;
+  - two instances created through the factory are both updated;
+  - a factory call made after a swap reads the new tree.
+- **e2e:** create an NFS follower and create a new version. `served_uuid` and `served_digest` change,
+  and the reconcile counter records `applied`. Mounting NFS needs privileges CI does not have, so the
+  NFS read path is covered by the in-process unit tests. Say so in the test's docstring.
+- **Commit:** "Refresh vNFS NFS mounts in place without invalidating the mount".
+
+#### Stage 4: `notify` policy and apply-update (vNFS)
+
+*Implements the `notify` branch of §11.5, the restart rules, and the vNFS half of §11.8.*
+
+- `VnfsService.reconcile`: pending state. Add `apply_update`.
+- `load_servers`: the `notify` restart rule, plus the in-place-edit limitation, with its warning.
+- **API.** `POST /vnfs_servers/{uuid_or_name}/apply-update` in `vnfs_api.py`.
+- **Docs.** `docs/cli.md`.
+- **Unit tests:**
+  - a change under `notify` sets pending without swapping;
+  - `apply_update` swaps and clears pending;
+  - apply with nothing pending returns `applied: false`;
+  - R4 overrides `notify`: if the served version is deleted, the server moves on immediately;
+  - restart under `notify` serves `served_uuid`, not the target;
+  - a fastapi test for the route: 404, the RBAC marker present, and the audit passes in standalone
+    mode, using the existing access-control test helpers.
+- **e2e:** create a `notify` follower and create a new version. The old `SKILL.md` is still served
+  and `pending_uuid` is set. `apply-update` serves the new one and clears pending.
+- **Commit:** "Add the notify update policy and apply-update for vNFS servers".
+
+#### Stage 5: vMCP follow, swap and notify
+
+*Implements §11.5 and §11.7.1 for vMCP, and the vMCP half of §11.8.*
+
+- `VirtualMcpServer.replace_surface` and the two FastMCP helpers, with the restart-on-same-port
+  fallback.
+- `VmcpService.reconcile` and `apply_update`; vMCP joins `skill_follow`.
+- **API.** `POST /vmcp_servers/{uuid_or_name}/apply-update`.
+- **Docs.** `docs/cli.md`.
+- **Unit tests:**
+  - helper pin tests against `mcp` 1.29.0;
+  - `replace_surface` adds and removes tools and prompts;
+  - a call already running completes on the old manifest;
+  - an unchanged surface gives `noop`;
+  - the `notify` and apply paths, as in stage 4.
+- **e2e:** connect an MCP SSE client, following the existing pattern in
+  `tests/e2e/test_vmcp_sse_event_loop_bug.py`, to a vMCP that follows a skill, and list the tools.
+  Then:
+  - create a new version with an extra tool; a new list call shows it, the port is unchanged, and
+    the same client session is still usable;
+  - edit a tool's description in place; the listed description changes;
+  - repeat under `notify` with `apply-update`.
+- **Commit:** "Follow skills on vMCP servers with in-place tool and prompt swaps".
+
+#### Stage 6: MCP list-changed notifications
+
+*Implements §11.7.4.*
+
+- Session tracking, list-changed notifications after a swap, and a `notifications/message` for a
+  pending change.
+- **Unit tests:**
+  - sessions are tracked and released when their weak references die;
+  - a disconnected session is skipped;
+  - notifications are scheduled on the server's loop.
+- **e2e:** an MCP client with a `message_handler` receives `notifications/tools/list_changed` within
+  a deadline after a new version is created, and a `notifications/message` under `notify`.
+- **Commit:** "Notify connected MCP clients when a followed skill changes".
+
+#### Stage 7: GUI
+
+*Implements §11.9.*
+
+- New components `SkillBindingPicker.tsx` and `ServedVersionPanel.tsx`.
+- Wire them into `VNFSServersPage`, `VMCPServersPage`, `VNFSServerDetailPage` and
+  `VMCPServerDetailPage`.
+- Add the list-page labels, and the type and API-client additions.
+- **Unit tests (vitest):**
+  - `SkillBindingPicker.test.tsx`:
+    - follow mode lists each name once and sends `skill_name`;
+    - pin mode lists versions newest first, marks the latest, and sends `skill_uuid`;
+    - switching mode clears the other selector;
+    - the policy is passed through.
+  - `ServedVersionPanel.test.tsx`: renders follow, pinned, `skill_not_found` and pending; Apply calls
+    `applyUpdate` and refreshes; Apply is disabled without update rights.
+  - Extend the existing `VMCPServerDetailPage*.test.tsx` suites so they still pass with the new
+    panel, and add cases for a follower.
+- **e2e:**
+  - a Playwright spec, `ui/e2e/skill-follow.spec.ts`: create a vNFS in follow mode from the dialog,
+    see "Follows **name**", create a new version through the API, and see the served version update.
+    Under `notify`, see "Update available", click Apply, and see the change.
+  - The Python e2e suite already covers the API the GUI calls.
+- **Gates:** `make ui-typecheck`, `make ui-test`, `npm run test:e2e`, then `make test` and
+  `make lint`.
+- **Commit:** "GUI: create following or pinned vNFS and vMCP servers, and apply updates".
+
+#### Stage 8: documentation, SDK and changelog
+
+- Regenerate the SDK (`make generate-sdk`) so its models include `skill_name`, `update_policy` and the
+  apply-update methods.
+- Update the vNFS/vMCP sections of `README.md` and `docs/cli.md`.
+- Add a CHANGELOG entry: the new fields, the endpoints, the GUI, the vMCP restart fix, and the note
+  that a name passed in vMCP's `skill_uuid` is now pinned and deprecated.
+- Mark §10 of this document as implemented.
+- **Tests:** the existing SDK-based e2e integration tests (`tests/e2e/integration/`) pass against the
+  regenerated SDK. Add one SDK-level e2e test that creates a following vNFS through the generated
+  client.
+- **Commit:** "Document skill follow mode; regenerate the SDK".
+
+### 12.3 Sequence and dependencies
+
+```text
+0 ── 1 ── 2 ── 3
+          │
+          ├── 4
+          └── 5 ── 6
+1..6 ──────────── 7 ── 8
+```
+
+- Stages 3, 4 and 5 depend only on stage 2's follow machinery and can be done in any order.
+- Stage 7 needs the API from stages 1, 4 and 5.
+- Each stage leaves the store working, with all tests passing:
+  - after stage 1, followers are correctly bound but refresh only on restart or `PUT`;
+  - after stage 2, WebDAV followers are transparent.
+
+### 12.4 Risks
+
+| Risk | Mitigation |
+|---|---|
+| FastMCP internals change (`_tool_manager`, `_prompt_manager`) | Isolated helpers, pin tests, and the restart-on-same-port fallback (§11.7.1) |
+| wsgidav changes how it resolves `root_folder_path` | Pin test (stage 2) |
+| An event storm during a bulk import | Per-server coalescing plus the digest no-op; the reconcile counter makes it visible |
+| Spurious refreshes after boot from mismatched inputs | One gathering path per venue (§11.3); a unit test asserts that the boot digest equals the event-path digest |
+| NFS clients holding handles to removed files | A stale-handle error, never the wrong file (§11.6.2); documented |
+| A notify-mode restart after an in-place edit | Documented limitation (§11.5); it ends with A2 |
