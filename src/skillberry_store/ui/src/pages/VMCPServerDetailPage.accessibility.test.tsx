@@ -14,7 +14,8 @@ vi.mock('react-router-dom', async () => {
   const actual = await vi.importActual('react-router-dom');
   return {
     ...actual,
-    useParams: () => ({ name: 'test-server' }),
+    // The page routes by UUID (/vmcp-servers/:uuid).
+    useParams: () => ({ uuid: 'test-uuid' }),
     useNavigate: () => vi.fn(),
   };
 });
@@ -131,6 +132,7 @@ describe('VMCPServerDetailPage - Accessibility Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       renderComponent();
@@ -154,12 +156,13 @@ describe('VMCPServerDetailPage - Accessibility Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       renderComponent();
 
       await waitFor(() => {
-        expect(screen.getByText('test-server')).toBeInTheDocument();
+        expect(screen.getAllByText('test-server')[0]).toBeInTheDocument();
       });
 
       const downloadButton = screen.getByRole('button', { name: /download openapi spec/i });
@@ -176,12 +179,13 @@ describe('VMCPServerDetailPage - Accessibility Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       renderComponent();
 
       await waitFor(() => {
-        expect(screen.getByText('test-server')).toBeInTheDocument();
+        expect(screen.getAllByText('test-server')[0]).toBeInTheDocument();
       });
 
       const downloadButton = screen.getByRole('button', { name: /download openapi spec/i });
@@ -204,12 +208,13 @@ describe('VMCPServerDetailPage - Accessibility Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       renderComponent();
 
       await waitFor(() => {
-        expect(screen.getByText('test-server')).toBeInTheDocument();
+        expect(screen.getAllByText('test-server')[0]).toBeInTheDocument();
       });
 
       const downloadButton = screen.getByRole('button', { name: /download openapi spec/i });
@@ -233,6 +238,7 @@ describe('VMCPServerDetailPage - Accessibility Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       const mockSpec = {
@@ -248,7 +254,7 @@ describe('VMCPServerDetailPage - Accessibility Tests', () => {
       renderComponent();
 
       await waitFor(() => {
-        expect(screen.getByText('test-server')).toBeInTheDocument();
+        expect(screen.getAllByText('test-server')[0]).toBeInTheDocument();
       });
 
       const downloadButton = screen.getByRole('button', { name: /download openapi spec/i });
@@ -276,6 +282,7 @@ describe('VMCPServerDetailPage - Accessibility Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       const mockSpec = {
@@ -291,7 +298,7 @@ describe('VMCPServerDetailPage - Accessibility Tests', () => {
       renderComponent();
 
       await waitFor(() => {
-        expect(screen.getByText('test-server')).toBeInTheDocument();
+        expect(screen.getAllByText('test-server')[0]).toBeInTheDocument();
       });
 
       const downloadButton = screen.getByRole('button', { name: /download openapi spec/i });
@@ -318,12 +325,13 @@ describe('VMCPServerDetailPage - Accessibility Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       renderComponent();
 
       await waitFor(() => {
-        expect(screen.getByText('test-server')).toBeInTheDocument();
+        expect(screen.getAllByText('test-server')[0]).toBeInTheDocument();
       });
 
       const downloadButton = screen.getByRole('button', { name: /download openapi spec/i });
@@ -352,6 +360,7 @@ describe('VMCPServerDetailPage - Accessibility Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       const mockSpec = {
@@ -367,7 +376,7 @@ describe('VMCPServerDetailPage - Accessibility Tests', () => {
       renderComponent();
 
       await waitFor(() => {
-        expect(screen.getByText('test-server')).toBeInTheDocument();
+        expect(screen.getAllByText('test-server')[0]).toBeInTheDocument();
       });
 
       const downloadButton = screen.getByRole('button', { name: /download openapi spec/i });
@@ -390,12 +399,13 @@ describe('VMCPServerDetailPage - Accessibility Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       renderComponent();
 
       await waitFor(() => {
-        expect(screen.getByText('test-server')).toBeInTheDocument();
+        expect(screen.getAllByText('test-server')[0]).toBeInTheDocument();
       });
 
       const downloadButton = screen.getByRole('button', { name: /download openapi spec/i });
@@ -422,10 +432,11 @@ describe('VMCPServerDetailPage - Accessibility Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       await waitFor(() => {
-        expect(screen.getByText('test-server')).toBeInTheDocument();
+        expect(screen.getAllByText('test-server')[0]).toBeInTheDocument();
       });
 
       let downloadButton = screen.getByRole('button', { name: /download openapi spec/i });
@@ -441,6 +452,7 @@ describe('VMCPServerDetailPage - Accessibility Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       rerender(
@@ -467,12 +479,13 @@ describe('VMCPServerDetailPage - Accessibility Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       renderComponent();
 
       await waitFor(() => {
-        expect(screen.getByText('test-server')).toBeInTheDocument();
+        expect(screen.getAllByText('test-server')[0]).toBeInTheDocument();
       });
 
       // Button text should be descriptive
@@ -492,12 +505,13 @@ describe('VMCPServerDetailPage - Accessibility Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       renderComponent();
 
       await waitFor(() => {
-        expect(screen.getByText('test-server')).toBeInTheDocument();
+        expect(screen.getAllByText('test-server')[0]).toBeInTheDocument();
       });
 
       const downloadButton = screen.getByRole('button', { name: /download openapi spec/i });
@@ -517,12 +531,13 @@ describe('VMCPServerDetailPage - Accessibility Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       renderComponent();
 
       await waitFor(() => {
-        expect(screen.getByText('test-server')).toBeInTheDocument();
+        expect(screen.getAllByText('test-server')[0]).toBeInTheDocument();
       });
 
       const downloadButton = screen.getByRole('button', { name: /download openapi spec/i });

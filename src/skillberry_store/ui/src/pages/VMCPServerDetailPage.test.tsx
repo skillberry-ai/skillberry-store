@@ -14,7 +14,8 @@ vi.mock('react-router-dom', async () => {
   const actual = await vi.importActual('react-router-dom');
   return {
     ...actual,
-    useParams: () => ({ name: 'test-server' }),
+    // The page routes by UUID (/vmcp-servers/:uuid).
+    useParams: () => ({ uuid: 'test-uuid' }),
     useNavigate: () => vi.fn(),
   };
 });
@@ -124,6 +125,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Feature', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       renderComponent();
@@ -146,6 +148,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Feature', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       renderComponent();
@@ -169,6 +172,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Feature', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       renderComponent();
@@ -194,6 +198,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Feature', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       const mockSpec = {
@@ -237,6 +242,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Feature', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       const mockSpec = {
@@ -284,6 +290,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Feature', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       const mockSpec = {
@@ -299,7 +306,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Feature', () => {
       renderComponent();
 
       await waitFor(() => {
-        expect(screen.getByText('My-Server@2.0!')).toBeInTheDocument();
+        expect(screen.getAllByText('My-Server@2.0!')[0]).toBeInTheDocument();
       });
 
       const downloadButton = screen.getByRole('button', { name: /download openapi spec/i });
@@ -324,6 +331,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Feature', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       renderComponent();
@@ -337,6 +345,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Feature', () => {
       
       // Button should be disabled, but try to click anyway
       expect(downloadButton).toBeDisabled();
+      await user.click(downloadButton);
 
       expect(openApiGenerator.generateOpenAPISpec).not.toHaveBeenCalled();
       expect(openApiGenerator.downloadOpenAPISpec).not.toHaveBeenCalled();
@@ -354,6 +363,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Feature', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       const mockSpec = {
@@ -404,6 +414,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Feature', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       const mockSpec = {
@@ -454,6 +465,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Feature', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       const mockSpec = {
@@ -497,6 +509,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Feature', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       renderComponent();
@@ -530,6 +543,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Feature', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       renderComponent();
@@ -558,6 +572,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Feature', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       renderComponent();
@@ -581,6 +596,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Feature', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       renderComponent();

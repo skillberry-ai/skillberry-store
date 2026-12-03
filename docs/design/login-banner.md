@@ -320,4 +320,4 @@ Everything in login-info.md §10 still applies — the message is served **pre-a
 | Renderer | [`LoginBanner.test.tsx`](../../src/skillberry_store/ui/src/components/LoginBanner.test.tsx) | hostile and unknown payload values degrade rather than throw; safe values reach the DOM; no element from markup; `noopener noreferrer`; no `h1`-`h3`; animations compose |
 | Page | [`LoginPage.login-info.test.tsx`](../../src/skillberry_store/ui/src/pages/LoginPage.login-info.test.tsx) | banner wins when both tags are present; plain alert when the payload is unusable |
 
-Note that vitest is not part of `make test` (see the comment in `skillberry-common/.mk/dev.mk`); run the two UI suites with `make ui-test UI_TEST_ARGS=…`.
+The two UI suites run under `make test` with the rest of the vitest suite; to run just them, use `make ui-test UI_TEST_ARGS=…`.

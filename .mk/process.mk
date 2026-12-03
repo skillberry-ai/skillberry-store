@@ -9,9 +9,11 @@ ifneq ($(DEPLOY_ONLY),TRUE)
 run: ui-build
 
 # Same reasoning for the test targets, but best-effort — see ui-build-optional
-# in .mk/dev.mk. Without this the whole /ui surface is untested in CI.
-test: ui-build-optional
-test-e2e: ui-build-optional
+# in .mk/dev.mk. Without this the whole /ui surface is untested in CI. The UI's
+# own checks and the GUI suite's browser are hooked in the same way — see
+# ui-checks-optional and ui-e2e-browsers-optional in .mk/dev.mk.
+test: ui-build-optional ui-checks-optional ui-e2e-browsers-optional
+test-e2e: ui-build-optional ui-e2e-browsers-optional
 endif
 
 # The plugin enable/disable config. skillberry_store.plugins.config resolves

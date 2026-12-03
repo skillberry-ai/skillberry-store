@@ -230,7 +230,18 @@ make ui-dev            # defaults to port 8002, override with VITE_UI_PORT
 ```
 
 Other UI targets: `make ui-build` (production bundle, what the backend serves at
-`/ui`), `make ui-test` (vitest), `make ui-typecheck`.
+`/ui`), `make ui-test` (vitest), `make ui-typecheck`, and `make ui-e2e` (the
+Playwright GUI suite in `ui/e2e`, against a store already running on port 8000;
+`PLAYWRIGHT_BASE_URL` to point it elsewhere).
+
+`make test` runs the type check and the vitest suite, and `make test` /
+`make test-e2e` both run the Playwright GUI suite against the store they start
+(`src/skillberry_store/tests/e2e/test_ui_playwright.py`), so CI covers the GUI.
+They need a node toolchain and skip the UI parts without one. The GUI suite also
+needs Playwright's chromium, which the test targets install (`make
+ui-e2e-browsers`, from the UI's `@playwright/test` devDependency); on a fresh
+Linux host it needs system libraries as well (`make ui-e2e-browsers
+PLAYWRIGHT_WITH_DEPS=1`, as root or with sudo; the default under CI).
 
 To drive npm directly instead:
 

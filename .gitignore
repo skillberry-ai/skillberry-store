@@ -66,6 +66,9 @@ coverage.xml
 .hypothesis/
 .pytest_cache/
 cover/
+# Playwright GUI e2e outputs (src/skillberry_store/ui)
+test-results/
+playwright-report/
 
 # Translations
 *.mo

@@ -9,9 +9,16 @@ const mockDelete = vi.hoisted(() => vi.fn().mockResolvedValue({ message: 'ok' })
 
 vi.mock('@/services/api', () => ({
   skillsApi: {
-    list: vi.fn().mockResolvedValue([
-      { uuid: 'sk1', name: 'skill-one', description: 'desc', tools: [], snippets: [], tags: [] },
-    ]),
+    // The page lists through the paginated endpoint and its facets.
+    listPaged: vi.fn().mockResolvedValue({
+      items: [
+        { uuid: 'sk1', name: 'skill-one', description: 'desc', tools: [], snippets: [], tags: [] },
+      ],
+      total: 1,
+      offset: 0,
+      limit: 20,
+    }),
+    facets: vi.fn().mockResolvedValue({ tags: [], namespaces: [], states: [] }),
     delete: mockDelete,
     search: vi.fn().mockResolvedValue([]),
   },

@@ -17,6 +17,13 @@ jobs:
       run: sudo apt-get install make
     - name: checkout
       uses: actions/checkout@v7.0.0
+    - name: Set up Node.js
+      # The UI's type check, vitest suite and Playwright GUI suite run under
+      # `make test` / `make test-e2e`, which skip them without a node toolchain.
+      # Playwright and its browser come from ui/package.json via make.
+      uses: actions/setup-node@v4
+      with:
+        node-version: "22"
     - name: Set up QEMU
       uses: docker/setup-qemu-action@v4
       with:
