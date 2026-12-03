@@ -459,3 +459,47 @@ async def test_deleting_the_last_version_serves_nothing(run_sbs):
             await _eventually(gone)
         finally:
             await _delete_server(client, "vnfs", follower["uuid"])
+
+
+# ── Stage 3: live refresh over NFS (§11.6.2) ──────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_an_nfs_follower_moves_to_a_new_version(run_sbs):
+    """An NFS follower swaps to a new version without a restart.
+
+    Mounting NFS needs privileges CI does not have, so this test checks the
+    served state only. The NFS read path (existing mounts refreshed in place,
+    new mounts seeing the new tree, stale handles never reaching another file)
+    is covered by the in-process PathFS tests in tests/modules/test_vnfs_server.py.
+    """
+    name = _unique("nfs_skill")
+    async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+        v1 = await _create_skill(client, name, "Version one")
+        response = await _create_server(
+            client,
+            "vnfs",
+            name=_unique("nfs_follower"),
+            skill_uuid_or_name=name,
+            protocol="nfs",
+        )
+        assert response.status_code == 200, response.text
+        created = response.json()
+        try:
+            before = await _get_server(client, "vnfs", created["uuid"])
+            assert before["protocol"] == "nfs"
+            assert before["running"] is True
+            assert before["served_uuid"] == v1
+            v2 = await _create_skill(client, name, "Version two")
+
+            async def moved():
+                server = await _get_server(client, "vnfs", created["uuid"])
+                assert server["served_uuid"] == v2, server["served_uuid"]
+                assert server["served_digest"] != before["served_digest"]
+                assert server["port"] == before["port"]  # no restart
+                assert server["running"] is True
+                return server
+
+            await _eventually(moved)
+        finally:
+            await _delete_server(client, "vnfs", created["uuid"])

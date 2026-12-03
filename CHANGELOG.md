@@ -304,9 +304,13 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   script): every `SBS_FOLLOW_RECONCILE_INTERVAL` seconds (default `60`, `0`
   disables it), each server is checked against its skill, at the cost of one export
   build when nothing changed. A Prometheus counter,
-  `sts_service_vnfs_reconcile_counter{result}`, counts the checks by outcome. NFS
-  mounts that already exist keep their version until the NFS refresh lands; new
-  NFS mounts see the current one.
+  `sts_service_vnfs_reconcile_counter{result}`, counts the checks by outcome.
+
+  **NFS servers refresh mounted clients in place**, without restarting the server:
+  every existing mount is updated and new mounts see the current version. A client
+  holding a handle to a file that was removed gets a stale-handle error, never a
+  different file. A restart of the server (an update, or a store restart) still
+  invalidates every handle, as before, so NFS clients must remount after one.
 
 ### Breaking
 

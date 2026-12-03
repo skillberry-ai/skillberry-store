@@ -574,3 +574,176 @@ def test_nfs_swap_points_new_mounts_at_the_new_tree():
     backend = ShenanigaNFSBackend()
     backend.swap("/tmp/v2")
     assert backend._export_path == "/tmp/v2"
+
+
+# ── NFS: live refresh of mounted PathFS instances (§11.6.2, stage 3) ──
+
+
+def _write_tree(root: Path, files: dict) -> Path:
+    for rel, content in files.items():
+        dest = root / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(content)
+    return root
+
+
+@pytest.fixture()
+def nfs_trees(tmp_path):
+    a = _write_tree(tmp_path / "v1", {"pdf/SKILL.md": b"one", "pdf/old.md": b"old"})
+    b = _write_tree(tmp_path / "v2", {"pdf/SKILL.md": b"two", "pdf/new.md": b"new"})
+    return str(a), str(b)
+
+
+def _read(fs, *names):
+    entry = fs.root_dir
+    for name in names:
+        entry = fs.lookup(entry, name.encode())
+        if entry is None:
+            return None
+    return bytes(fs.read(entry, 0, 1 << 20))
+
+
+def _non_root_ids(fs):
+    return {fid for fid, e in fs.entries.items() if not getattr(e, "root_dir", False)}
+
+
+def test_after_replace_tree_lookup_finds_the_new_files(nfs_trees):
+    from skillberry_store.modules.vnfs_server import path_fs_class
+
+    a, b = nfs_trees
+    fs = path_fs_class()(a)
+    assert _read(fs, "pdf", "SKILL.md") == b"one"
+    fs.replace_tree(b)
+    assert _read(fs, "pdf", "SKILL.md") == b"two"
+    assert _read(fs, "pdf", "new.md") == b"new"
+    assert _read(fs, "pdf", "old.md") is None
+
+
+def test_removed_fileids_resolve_to_none(nfs_trees):
+    from skillberry_store.modules.vnfs_server import path_fs_class
+
+    a, b = nfs_trees
+    fs = path_fs_class()(a)
+    old_ids = _non_root_ids(fs)
+    fs.replace_tree(b)
+    assert old_ids
+    assert all(fs.get_entry_by_id(fid) is None for fid in old_ids)
+
+
+def test_fileids_are_never_reused(nfs_trees):
+    from skillberry_store.modules.vnfs_server import path_fs_class
+
+    a, b = nfs_trees
+    fs = path_fs_class()(a)
+    seen = _non_root_ids(fs)
+    for path in (b, a, b):
+        fs.replace_tree(path)
+        current = _non_root_ids(fs)
+        # A stale handle can only ever miss, never land on a different file.
+        assert not (current & seen)
+        seen |= current
+
+
+def test_the_root_survives_and_sanity_check_passes(nfs_trees):
+    from skillberry_store.modules.vnfs_server import path_fs_class
+
+    a, b = nfs_trees
+    fs = path_fs_class()(a)
+    root_id = fs.root_dir.fileid
+    fs.replace_tree(b)
+    fs.sanity_check()
+    assert fs.root_dir.fileid == root_id
+    assert fs.get_entry_by_id(root_id) is fs.root_dir
+
+
+def test_two_mounts_from_the_factory_are_both_updated(nfs_trees):
+    from skillberry_store.modules.vnfs_server import ShenanigaNFSBackend
+
+    a, b = nfs_trees
+    backend = ShenanigaNFSBackend()
+    backend._export_path = a
+    first, second = backend.make_filesystem(), backend.make_filesystem()
+    backend.swap(b)
+    for fs in (first, second):
+        assert _read(fs, "pdf", "SKILL.md") == b"two"
+
+
+def test_a_factory_call_after_a_swap_reads_the_new_tree(nfs_trees):
+    from skillberry_store.modules.vnfs_server import ShenanigaNFSBackend
+
+    a, b = nfs_trees
+    backend = ShenanigaNFSBackend()
+    backend._export_path = a
+    backend.swap(b)
+    assert _read(backend.make_filesystem(), "pdf", "SKILL.md") == b"two"
+
+
+def test_a_swap_mutates_mounts_on_the_nfs_loop(nfs_trees):
+    """Every filesystem mutation happens on the thread that serves NFS."""
+    import asyncio
+
+    from skillberry_store.modules.vnfs_server import ShenanigaNFSBackend
+
+    a, b = nfs_trees
+    backend = ShenanigaNFSBackend()
+    backend._export_path = a
+    fs = backend.make_filesystem()
+    loop = asyncio.new_event_loop()
+    thread = _threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    threads = []
+    original = fs.replace_tree
+
+    def recording(path):
+        threads.append(_threading.get_ident())
+        original(path)
+
+    fs.replace_tree = recording
+    try:
+        backend._loop = loop
+        backend.swap(b)
+        assert threads == [thread.ident]
+        assert _read(fs, "pdf", "SKILL.md") == b"two"
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=5)
+        loop.close()
+
+
+def test_a_mount_that_is_gone_is_not_refreshed(nfs_trees):
+    import gc
+
+    from skillberry_store.modules.vnfs_server import ShenanigaNFSBackend
+
+    a, b = nfs_trees
+    backend = ShenanigaNFSBackend()
+    backend._export_path = a
+    backend.make_filesystem()  # dropped at once: nothing holds it
+    gc.collect()
+    assert len(backend._filesystems) == 0
+    backend.swap(b)  # nothing to refresh, and no error
+
+
+def test_a_swap_on_a_started_nfs_backend_refreshes_its_mounts(nfs_trees):
+    """The real backend: its own serving loop runs the refresh."""
+    from skillberry_store.modules.vnfs_server import ShenanigaNFSBackend
+
+    a, b = nfs_trees
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()
+    backend = ShenanigaNFSBackend()
+    backend.start(a, port)
+    try:
+        deadline = time.monotonic() + 5
+        while not (backend._loop and backend._loop.is_running()):
+            assert time.monotonic() < deadline, "NFS loop did not start"
+            time.sleep(0.01)
+        mount = backend.make_filesystem()  # what a MOUNT call does
+        assert _read(mount, "pdf", "SKILL.md") == b"one"
+        backend.swap(b)
+        assert _read(mount, "pdf", "SKILL.md") == b"two"
+        assert _read(backend.make_filesystem(), "pdf", "new.md") == b"new"
+    finally:
+        backend.stop()

@@ -1489,7 +1489,7 @@ stage 4 implements `notify`. Since stage 1 has no refresh, that only matters aft
     cached record (pre-existing behaviour), so the admin backup strips `served_path` too, and the
     backup/restore e2e test treats it as runtime-only.
 
-#### Stage 3: live refresh over NFS
+#### Stage 3: live refresh over NFS — done ("Refresh vNFS NFS mounts in place without invalidating the mount")
 
 *Implements the NFS half of §11.6.2.*
 
@@ -1506,6 +1506,15 @@ stage 4 implements `notify`. Since stage 1 has no refresh, that only matters aft
   Mounting NFS needs privileges CI does not have, so the
   NFS read path is covered by the in-process unit tests. Say so in the test's docstring.
 - **Commit:** "Refresh vNFS NFS mounts in place without invalidating the mount".
+- **Implementation notes:**
+  - `PathFS` moved to module level (`path_fs_class()`, lazily importing ShenanigaNFS) so the unit
+    tests can drive it in-process; the mount factory is `ShenanigaNFSBackend.make_filesystem`.
+  - `FileSystemManager.filesystems` holds a strong reference to every mounted `PathFS`, so the
+    backend's `WeakSet` tracks exactly the live mounts.
+  - `swap` waits for the refresh on the NFS loop with a timeout (`SWAP_TIMEOUT_SECONDS`, 30 s). It
+    must never be called from the NFS loop itself; reconciles run in worker threads.
+  - An extra unit test starts the real backend and swaps while its loop is serving, because the
+    e2e test has no mount and so never exercises that path.
 
 #### Stage 4: `notify` policy and apply-update (vNFS)
 

@@ -7,6 +7,7 @@ import shutil
 import socket
 import tempfile
 import threading
+import weakref
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -19,6 +20,8 @@ logger = logging.getLogger(__name__)
 # is mounted. It is not part of the content digest (§11.3).
 VERSION_MARKER = ".sbs-version.json"
 VERSION_DIR_PREFIX = "v"
+# How long an NFS swap waits for its mounts to be refreshed on the NFS loop.
+SWAP_TIMEOUT_SECONDS = 30
 
 
 def version_marker(
@@ -65,6 +68,75 @@ class FilesystemServerBackend(ABC):
         """
 
 
+_PATH_FS_CLASS = None
+
+
+def path_fs_class():
+    """The ``PathFS`` class: a read-only in-memory snapshot of a directory.
+
+    Defined lazily because ShenanigaNFS is an optional import. ShenanigaNFS calls
+    the filesystem factory **once per mount**, so every mounted client holds its
+    own ``PathFS``. :meth:`replace_tree` refreshes one in place (§11.6.2):
+
+    - every child of the root is removed (``remove_entry``) and the tree is
+      repopulated, so the root entry, and with it the mount, survives;
+    - ``SimpleFS._gen_fileid`` only counts up, so a handle to a removed file
+      never resolves to a different file: it gets a stale-handle error. Stale
+      handles are acceptable; serving the wrong file would not be.
+    """
+    global _PATH_FS_CLASS
+    if _PATH_FS_CLASS is not None:
+        return _PATH_FS_CLASS
+
+    import math
+
+    from shenaniganfs.fs import SimpleDirectory, SimpleFile, SimpleFS
+
+    class PathFS(SimpleFS):
+        """Read-only in-memory snapshot of a local directory."""
+
+        def __init__(self, path: str, registry=None):
+            super().__init__()
+            self.read_only = True
+            self.track_entry(SimpleDirectory(mode=0o0555, name=b"", root_dir=True))
+            self.source_path = path
+            self._populate(Path(path), self.root_dir)
+            self.sanity_check()
+            if registry is not None:
+                registry.add(self)
+
+        def replace_tree(self, path: str) -> None:
+            """Replace everything under the root with the tree at ``path``."""
+            for child_id in list(self.root_dir.child_ids):
+                child = self.get_entry_by_id(child_id)
+                if child is not None:
+                    self.remove_entry(child)
+            self.source_path = path
+            self._populate(Path(path), self.root_dir)
+            self.sanity_check()
+
+        def _populate(self, dir_path: Path, parent) -> None:
+            for item in sorted(dir_path.iterdir(), key=lambda p: p.name):
+                if item.is_symlink():
+                    continue
+                if item.is_dir():
+                    entry = SimpleDirectory(mode=0o0555, name=item.name.encode("utf-8"))
+                    parent.link_child(entry)
+                    self._populate(item, entry)
+                elif item.is_file():
+                    data = item.read_bytes()
+                    entry = SimpleFile(
+                        name=item.name.encode("utf-8"),
+                        mode=0o0444,
+                        contents=bytearray(data),
+                        blocks=max(1, math.ceil(len(data) / self.block_size)),
+                    )
+                    parent.link_child(entry)
+
+    _PATH_FS_CLASS = PathFS
+    return PathFS
+
+
 class ShenanigaNFSBackend(FilesystemServerBackend):
     """User-space NFSv3 via ShenanigaNFS. No root required."""
 
@@ -74,26 +146,25 @@ class ShenanigaNFSBackend(FilesystemServerBackend):
         self._task = None
         # The directory a new mount snapshots. ShenanigaNFS calls the factory
         # once per mount, so reading it there makes new mounts see the current
-        # version. Mounts that already exist keep their snapshot until they are
-        # refreshed in place (stage 3); a restart is deliberately not used,
-        # because it would invalidate every mount (§11.6.2).
+        # version. Mounts that already exist are refreshed in place by
+        # :meth:`swap`; a restart is deliberately not used, because it would
+        # invalidate every mount (§11.6.2).
         self._export_path: Optional[str] = None
+        # Every mounted PathFS. FileSystemManager holds the strong references,
+        # so the set tracks exactly the live mounts.
+        self._filesystems: "weakref.WeakSet" = weakref.WeakSet()
 
     def start(self, export_path: str, port: int) -> None:
         import asyncio
-        import math
         import secrets
 
         try:
-            from shenaniganfs.fs import (
-                SimpleFS,
-                SimpleDirectory,
-                SimpleFile,
-                VerifyingFileHandleEncoder,
-            )
+            from shenaniganfs.fs import VerifyingFileHandleEncoder
             from shenaniganfs.fs_manager import FileSystemManager
             from shenaniganfs.nfs3 import MountV3Service, NFSV3Service
             from shenaniganfs.server import TCPTransportServer
+
+            path_fs_class()
         except ImportError as exc:
             raise RuntimeError(
                 "ShenanigaNFS is not installed. "
@@ -101,41 +172,11 @@ class ShenanigaNFSBackend(FilesystemServerBackend):
                 "to your dependencies."
             ) from exc
 
-        class PathFS(SimpleFS):
-            """Read-only in-memory snapshot of a local directory."""
-
-            def __init__(self, path: str):
-                super().__init__()
-                self.read_only = True
-                self.track_entry(SimpleDirectory(mode=0o0555, name=b"", root_dir=True))
-                self._populate(Path(path), self.root_dir)
-                self.sanity_check()
-
-            def _populate(self, dir_path: Path, parent: SimpleDirectory) -> None:
-                for item in sorted(dir_path.iterdir(), key=lambda p: p.name):
-                    if item.is_symlink():
-                        continue
-                    if item.is_dir():
-                        entry = SimpleDirectory(
-                            mode=0o0555, name=item.name.encode("utf-8")
-                        )
-                        parent.link_child(entry)
-                        self._populate(item, entry)
-                    elif item.is_file():
-                        data = item.read_bytes()
-                        entry = SimpleFile(
-                            name=item.name.encode("utf-8"),
-                            mode=0o0444,
-                            contents=bytearray(data),
-                            blocks=max(1, math.ceil(len(data) / self.block_size)),
-                        )
-                        parent.link_child(entry)
-
         self._export_path = export_path
         handle_encoder = VerifyingFileHandleEncoder(hmac_secret=secrets.token_bytes(16))
         fs_manager = FileSystemManager(
             handle_encoder=handle_encoder,
-            factories={b"/": lambda ctx: PathFS(self._export_path)},
+            factories={b"/": self.make_filesystem},
         )
 
         transport_server = TCPTransportServer("0.0.0.0", port)
@@ -171,10 +212,49 @@ class ShenanigaNFSBackend(FilesystemServerBackend):
             self._loop.call_soon_threadsafe(self._task.cancel)
         logger.info("ShenanigaNFS backend stopped")
 
+    def make_filesystem(self, call_ctx=None):
+        """The mount factory: a ``PathFS`` of the current version, registered
+        so that :meth:`swap` can refresh it in place."""
+        return path_fs_class()(self._export_path, registry=self._filesystems)
+
     def swap(self, export_path: str) -> None:
-        """Point new mounts at ``export_path`` (one attribute assignment)."""
+        """Serve ``export_path`` to every mount, existing and new (§11.6.2).
+
+        New mounts read the path in the factory. Existing mounts are refreshed
+        with ``replace_tree``, scheduled on the backend's event loop so that
+        every filesystem mutation happens on the thread that serves NFS; this
+        waits until all of them are done.
+        """
         self._export_path = export_path
-        logger.info(f"ShenanigaNFS backend now serves {export_path} to new mounts")
+        filesystems = list(self._filesystems)
+        if not filesystems:
+            return
+
+        def _replace_all():
+            for fs in filesystems:
+                fs.replace_tree(export_path)
+
+        loop = self._loop
+        if loop is not None and loop.is_running():
+            import concurrent.futures
+
+            done: concurrent.futures.Future = concurrent.futures.Future()
+
+            def _run():
+                try:
+                    _replace_all()
+                    done.set_result(None)
+                except Exception as exc:  # surfaced to the caller below
+                    done.set_exception(exc)
+
+            loop.call_soon_threadsafe(_run)
+            done.result(timeout=SWAP_TIMEOUT_SECONDS)
+        else:
+            _replace_all()
+        logger.info(
+            f"ShenanigaNFS backend now serves {export_path} "
+            f"({len(filesystems)} mount(s) refreshed in place)"
+        )
 
 
 _SWAPPABLE_PROVIDER_CLASS = None
