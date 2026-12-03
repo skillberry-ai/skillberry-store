@@ -136,6 +136,16 @@ This table lists MCP (Model Context Protocol) configuration used by SBS service,
 > You can override the default values by setting the corresponding environment variables in your deployment configuration.
 
 
+This table lists the skill follow configuration: how vNFS and vMCP servers that follow a skill
+pick up its changes (see [docs/update-channel.md](update-channel.md)).
+
+| Configuration | Default value | Environment Variables Override | Notes |
+|---------------|---------------|--------------------------------|-------|
+| Follow reconcile interval (seconds) | 60 | `SBS_FOLLOW_RECONCILE_INTERVAL` | How often every vNFS / vMCP server is checked against its skill, as a safety net for changes that emit no event (a restore, a purge, a script). Changes made through the API are applied at once, without waiting for it. `0` disables the sweep. A check that finds nothing to do costs one export build per server and changes nothing |
+
+> You can override the default values by setting the corresponding environment variables in your deployment configuration.
+
+
 This table lists test configuration used by SBS service, along with the environment variables that can be used to override them.
 
 | Configuration   | Default value | Environment Variables Override | Notes                                    |

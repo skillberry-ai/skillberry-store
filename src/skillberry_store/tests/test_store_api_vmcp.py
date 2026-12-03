@@ -64,3 +64,66 @@ def test_delete_skill_delegates():
     store = StoreAPI({"skills": skills_service}, ACL_DISABLED)
     store.delete_skill("s1")
     skills_service.delete.assert_called_once_with("s1")
+
+
+def test_start_vmcp_goes_through_vmcp_service_start():
+    store, svc = _store_with_vmcp()
+    assert store.start_vmcp("v1", env_id="e1") is True
+    svc.start.assert_called_once_with("v1", env_id="e1")
+    svc.server_manager.add_server.assert_not_called()
+
+
+def test_start_vmcp_returns_false_when_start_fails():
+    store, svc = _store_with_vmcp()
+    svc.start.side_effect = KeyError("missing")
+    assert store.start_vmcp("nope") is False
+
+
+def test_start_vmcp_works_for_a_follower(tmp_path):
+    """A follower started through StoreAPI serves the name's current HEAD."""
+    import uuid as uuidlib
+    from unittest.mock import patch
+
+    from skillberry_store.modules.object_handler import ObjectHandler
+    from skillberry_store.services.vmcp_service import VmcpService
+
+    skills = ObjectHandler(str(tmp_path / "skills"), "skill")
+    for tools in (["t-old"], ["t-new"]):
+        uuid = str(uuidlib.uuid4())
+        skills.write_dict(
+            uuid,
+            {
+                "uuid": uuid,
+                "name": "pdf",
+                "parent": skills.get_cache_parent_for_head(uuid, "pdf"),
+                "tool_uuids": tools,
+                "snippet_uuids": [],
+            },
+        )
+        skills.update_cache(uuid, new_name="pdf")
+    head = uuid
+    skill_service = MagicMock()
+    skill_service.handler = skills
+    skill_service.get.side_effect = lambda u: skills.read_dict(u)
+
+    records = {"vm-1": {"uuid": "vm-1", "name": "f", "skill_uuid_or_name": "pdf"}}
+    handler = MagicMock()
+    handler.resolve_to_uuid_or_error.side_effect = lambda u: u
+    handler.read_dict.side_effect = lambda u: records[u]
+    handler.write_dict.side_effect = lambda u, d: records.__setitem__(u, dict(d))
+    manager = MagicMock()
+    manager.get_server.return_value = None
+    manager.add_server.return_value = MagicMock(port=10001, served_digest="sha256:x")
+    service = VmcpService(handler, manager)
+    store = StoreAPI({"vmcp": service}, ACL_DISABLED)
+
+    with patch(
+        "skillberry_store.services.registry.get_service", return_value=skill_service
+    ):
+        assert store.start_vmcp("vm-1", env_id="e1") is True
+
+    kwargs = manager.add_server.call_args.kwargs
+    assert kwargs["tools"] == ["t-new"]
+    assert kwargs["env_id"] == "e1"
+    assert records["vm-1"]["served_uuid"] == head
+    assert records["vm-1"]["follow_status"] == "ok"

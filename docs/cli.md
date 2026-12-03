@@ -208,13 +208,18 @@ sbs list-vmcp-servers
 # Get a specific VMCP server
 sbs get-vmcp-server <server-name>
 
-# Create a VMCP server
-sbs create-vmcp-server --name my-server --skill-uuid <uuid>
+# Create a VMCP server that follows the latest version of a skill (by name)...
+sbs create-vmcp-server --name my-server --skill-uuid-or-name pdf
+# ...or pins one version (by UUID). --update-policy notify holds changes until applied
+sbs create-vmcp-server --name my-server --skill-uuid-or-name <uuid> --update-policy notify
 
 # Start, update, or delete a VMCP server
 sbs start-vmcp-server <server-name>
 sbs update-vmcp-server <server-name>
 sbs delete-vmcp-server <server-name>
+
+# Apply a pending update now (for a server created with --update-policy notify)
+sbs apply-vmcp-server-update <server-name>
 
 # Search VMCP servers
 sbs search-vmcp-servers --search-term "math tools"
@@ -229,13 +234,18 @@ sbs list-vnfs-servers
 # Get a specific vNFS server
 sbs get-vnfs-server <server-name>
 
-# Create a vNFS server
-sbs create-vnfs-server --name my-server --skill-uuid <uuid>
+# Create a vNFS server that follows the latest version of a skill (by name)...
+sbs create-vnfs-server --name my-server --skill-uuid-or-name pdf
+# ...or pins one version (by UUID). --update-policy notify holds changes until applied
+sbs create-vnfs-server --name my-server --skill-uuid-or-name <uuid> --update-policy notify
 
 # Start, update, or delete a vNFS server
 sbs start-vnfs-server <server-name>
 sbs update-vnfs-server <server-name>
 sbs delete-vnfs-server <server-name>
+
+# Apply a pending update now (for a server created with --update-policy notify)
+sbs apply-vnfs-server-update <server-name>
 
 # Search vNFS servers
 sbs search-vnfs-servers --search-term "data files"

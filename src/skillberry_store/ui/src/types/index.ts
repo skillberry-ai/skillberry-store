@@ -50,6 +50,9 @@ export interface Skill {
   version?: string;
   extra?: Record<string, any>;
   author?: string;
+  // The previous version of this name; the latest version (HEAD) is the one
+  // no other version of the name points at.
+  parent?: string | null;
   created_at?: string;
   modified_at?: string;
   // Whether this skill is published for `npx skills add`. Consulted only when
@@ -83,7 +86,34 @@ export interface Snippet {
   modified_at?: string;
 }
 
-export interface VMCPServer {
+// How a vNFS or vMCP server binds to a skill (docs/update-channel.md §11.1).
+// `skill_uuid_or_name` is the reference: a name follows the skill's latest
+// version, a UUID pins that version. `skill_uuid` is the version served.
+export type UpdatePolicy = 'auto' | 'notify';
+export type FollowStatus = 'ok' | 'skill_not_found';
+
+export interface SkillBinding {
+  skill_uuid_or_name?: string | null;
+  update_policy?: UpdatePolicy;
+  // Stored state, written by the server only.
+  served_uuid?: string | null;
+  served_digest?: string | null;
+  served_at?: string | null;
+  pending_uuid?: string | null;
+  pending_digest?: string | null;
+  follow_status?: FollowStatus | null;
+  // Computed per caller on GET: whether they may apply an update.
+  update_editable?: boolean;
+}
+
+export interface ApplyUpdateResult {
+  applied: boolean;
+  served_uuid: string | null;
+  served_digest: string | null;
+  follow_status: FollowStatus | null;
+}
+
+export interface VMCPServer extends SkillBinding {
   uuid: string;
   name: string;
   description?: string;
@@ -104,7 +134,7 @@ export interface VMCPServer {
   modified_at?: string;
 }
 
-export interface VNFSServer {
+export interface VNFSServer extends SkillBinding {
   uuid: string;
   name: string;
   description?: string;
@@ -117,6 +147,8 @@ export interface VNFSServer {
   extra?: Record<string, any>;
   running?: boolean;
   export_path?: string;
+  // The current version directory under export_path (§11.6.1).
+  served_path?: string | null;
   created_at?: string;
   modified_at?: string;
 }

@@ -7,9 +7,13 @@ from typing import Annotated, List, Optional
 from fastapi import FastAPI, HTTPException, Query, Request
 
 from skillberry_store.access_control.decorator import requires
+from skillberry_store.fast_api.caller_permissions import caller_may_update
 from skillberry_store.modules.lifecycle import LifecycleState
 from skillberry_store.schemas.vnfs_schema import VnfsSchema
-from skillberry_store.services.exceptions import ObjectInUseError
+from skillberry_store.services.exceptions import (
+    ObjectInUseError,
+    SkillReferenceConflictError,
+)
 from skillberry_store.services.vnfs_service import VnfsService
 
 
@@ -52,14 +56,16 @@ def register_vnfs_api(
         file system interface on a specified port.
 
         Args:
-            vnfs: Virtual NFS server metadata conforming to VnfsSchema (name, skill_uuid, port, etc.).
+            vnfs: Virtual NFS server metadata conforming to VnfsSchema (name, skill_uuid_or_name, port, etc.).
             request: FastAPI request object for extracting environment context.
 
         Returns:
             dict: Success message with server name, UUID, and assigned port.
 
         Raises:
-            HTTPException: 409 if server already exists or port conflict, 500 for other errors.
+            HTTPException: 400 if skill_uuid_or_name and skill_uuid name different
+                skills, 404 if the skill reference is unknown, 409 if server
+                already exists or port conflict, 500 for other errors.
         """
         from skillberry_store.services.exceptions import (
             ObjectAlreadyExistsError,
@@ -73,7 +79,14 @@ def register_vnfs_api(
                 "name": result["name"],
                 "uuid": result["uuid"],
                 "port": result["port"],
+                "skill_uuid_or_name": result.get("skill_uuid_or_name"),
+                "served_uuid": result.get("served_uuid"),
+                "follow_status": result.get("follow_status"),
             }
+        except SkillReferenceConflictError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        except KeyError as e:
+            raise HTTPException(status_code=404, detail=str(e))
         except ObjectAlreadyExistsError as e:
             raise HTTPException(status_code=409, detail=str(e))
         except PortConflictError as e:
@@ -187,7 +200,7 @@ def register_vnfs_api(
         tags=[tags],
         openapi_extra={"x-cli-name": "get-vnfs-server", "x-mcp-tool": True},
     )
-    def get_vnfs_server(uuid_or_name: str):
+    def get_vnfs_server(uuid_or_name: str, request: Request):
         """Get metadata for a specific virtual NFS server by UUID or name.
 
         Retrieves the complete manifest/metadata for a virtual NFS server identified
@@ -203,7 +216,13 @@ def register_vnfs_api(
             HTTPException: 404 if server not found, 500 for other errors.
         """
         try:
-            return service.get(uuid_or_name)
+            result = service.get(uuid_or_name)
+            # Whether this caller may apply an update (docs/update-channel.md §11.9).
+            result = {
+                **result,
+                "update_editable": caller_may_update(request, "vnfs_servers"),
+            }
+            return result
         except KeyError as e:
             raise HTTPException(status_code=404, detail=str(e))
         except Exception as exc:
@@ -266,7 +285,9 @@ def register_vnfs_api(
             dict: Success message with server name and port.
 
         Raises:
-            HTTPException: 404 if server not found, 500 for other errors.
+            HTTPException: 400 if skill_uuid_or_name and skill_uuid name different
+                skills, 404 if the server or a newly set skill reference is not
+                found, 500 for other errors.
         """
         try:
             result = service.update(uuid_or_name, vnfs.to_dict())
@@ -274,6 +295,8 @@ def register_vnfs_api(
                 "message": f"vNFS server '{result.get('name')}' updated successfully.",
                 "port": result["port"],
             }
+        except SkillReferenceConflictError as e:
+            raise HTTPException(status_code=400, detail=str(e))
         except KeyError as e:
             raise HTTPException(status_code=404, detail=str(e))
         except Exception as exc:
@@ -320,6 +343,41 @@ def register_vnfs_api(
         except Exception as exc:
             raise HTTPException(
                 status_code=500, detail=f"Error starting vNFS server: {exc}"
+            )
+
+    @requires("vnfs_servers", "update")
+    @app.post(
+        "/vnfs_servers/{uuid_or_name}/apply-update",
+        tags=[tags],
+        openapi_extra={"x-cli-name": "apply-vnfs-server-update", "x-mcp-tool": True},
+    )
+    def apply_vnfs_server_update(uuid_or_name: str):
+        """Apply the latest version of the server's skill now.
+
+        For a server with ``update_policy=notify``, a detected change waits as
+        pending (``pending_uuid``) until this is called. It applies what the
+        skill reference resolves to now, which may be newer than the recorded
+        pending change, and works under ``auto`` too. See
+        docs/update-channel.md §11.8.
+
+        Args:
+            uuid_or_name: The UUID or name of the virtual NFS server.
+
+        Returns:
+            dict: ``applied`` (false when nothing needed applying, or the server
+            is not running), ``served_uuid``, ``served_digest`` and
+            ``follow_status``.
+
+        Raises:
+            HTTPException: 404 if server not found, 500 for other errors.
+        """
+        try:
+            return service.apply_update(uuid_or_name)
+        except KeyError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+        except Exception as exc:
+            raise HTTPException(
+                status_code=500, detail=f"Error applying vNFS server update: {exc}"
             )
 
     @requires("vnfs_servers", "search")

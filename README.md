@@ -308,8 +308,8 @@ Available command groups:
 | **Tools** | `create-tool`, `list-tools`, `get-tool`, `get-tool-module`, `update-tool`, `delete-tool`, `execute-tool`, `search-tools`, `add-tool` |
 | **Skills** | `create-skill`, `list-skills`, `get-skill`, `update-skill`, `delete-skill`, `search-skills`, `detect-anthropic-skills`, `import-anthropic-skill`, `export-anthropic-skill` |
 | **Snippets** | `create-snippet`, `list-snippets`, `get-snippet`, `update-snippet`, `delete-snippet`, `search-snippets` |
-| **VMCP Servers** | `create-vmcp-server`, `list-vmcp-servers`, `get-vmcp-server`, `update-vmcp-server`, `delete-vmcp-server`, `start-vmcp-server`, `search-vmcp-servers` |
-| **vNFS Servers** | `create-vnfs-server`, `list-vnfs-servers`, `get-vnfs-server`, `update-vnfs-server`, `delete-vnfs-server`, `start-vnfs-server`, `search-vnfs-servers` |
+| **VMCP Servers** | `create-vmcp-server`, `list-vmcp-servers`, `get-vmcp-server`, `update-vmcp-server`, `delete-vmcp-server`, `start-vmcp-server`, `apply-vmcp-server-update`, `search-vmcp-servers` |
+| **vNFS Servers** | `create-vnfs-server`, `list-vnfs-servers`, `get-vnfs-server`, `update-vnfs-server`, `delete-vnfs-server`, `start-vnfs-server`, `apply-vnfs-server-update`, `search-vnfs-servers` |
 | **Admin** | `metrics`, `purge-all`, `health`, `health-ready` |
 
 For detailed CLI documentation, see [docs/cli.md](docs/cli.md). For what the two
@@ -327,10 +327,18 @@ A VMCP server exposes a single skill's tools and snippets as a standalone MCP en
 Create one via the UI (`Virtual MCP Servers` → `Create VMCP Server`) or the REST API:
 
 ```bash
-curl -X POST "http://localhost:8000/vmcp_servers/?name=my-skill&skill_uuid=<uuid>"
+# Follow a skill: serve the latest version of the skill named "pdf"
+curl -X POST "http://localhost:8000/vmcp_servers/?name=my-skill&skill_uuid_or_name=pdf"
+
+# Pin a version: serve exactly this version of the skill
+curl -X POST "http://localhost:8000/vmcp_servers/?name=my-skill&skill_uuid_or_name=<uuid>"
 ```
 
-Connect an MCP client to `http://localhost:<assigned-port>/sse`.
+Connect an MCP client to `http://localhost:<assigned-port>/sse`. A server that
+follows a skill swaps its tools and prompts in place when a new version is created
+(or the served version is edited): the port and connected sessions are kept, and
+clients get `notifications/tools/list_changed`. See
+[Following a skill](#following-a-skill) below.
 
 ### Support Multiple MCP Backends
 
@@ -345,12 +353,18 @@ without going through the REST API.
 Create a vNFS server via the UI (`Virtual NFS Servers` → `Create vNFS Server`) or the REST API:
 
 ```bash
-# WebDAV (default)
-curl -X POST "http://localhost:8000/vnfs_servers/?name=my-skill&skill_uuid=<uuid>&protocol=webdav"
+# WebDAV (default), following the latest version of the skill named "pdf"
+curl -X POST "http://localhost:8000/vnfs_servers/?name=my-skill&skill_uuid_or_name=pdf&protocol=webdav"
 
-# NFSv3
-curl -X POST "http://localhost:8000/vnfs_servers/?name=my-skill&skill_uuid=<uuid>&protocol=nfs"
+# NFSv3, pinned to one version of the skill
+curl -X POST "http://localhost:8000/vnfs_servers/?name=my-skill&skill_uuid_or_name=<uuid>&protocol=nfs"
 ```
+
+A following server refreshes the mounted files when a new version of its skill is
+created: mounted clients see the new files without remounting, and an agent sees
+them the next time it loads the skill. Each version carries a `.sbs-version.json`
+at the mount root naming the version it is. Restarting a server (an update, or a
+store restart) still requires NFS clients to remount.
 
 ### Mounting — WebDAV
 
@@ -390,6 +404,36 @@ sudo umount /mnt/skill
 ```
 
 The UI `Virtual NFS Servers` detail page shows the exact commands pre-filled with the correct port and skill name.
+
+## Following a skill 🔄
+
+vNFS and vMCP servers take their skill as `skill_uuid_or_name`, like every other
+reference in the store, and its form decides what the server serves:
+
+| Reference | The server serves | When the skill changes |
+|---|---|---|
+| A **name** (`pdf`) | the latest version of that skill | it moves to each new version; deleting the latest version rolls it back to the previous one |
+| A **UUID** | exactly that version | it stays on it; the version cannot be deleted while it is served |
+
+`update_policy` says when a change is applied:
+
+- `auto` (the default): at once.
+- `notify`: the change waits as `pending_uuid`, shown as "Update available" in the
+  UI, until someone applies it:
+
+  ```bash
+  curl -X POST "http://localhost:8000/vnfs_servers/my-skill/apply-update"
+  sbs apply-vmcp-server-update my-skill
+  ```
+
+Whatever the policy, a server never keeps serving a version the store has deleted,
+and if a followed skill no longer exists the server serves nothing and reports
+`follow_status: skill_not_found`. `GET` on a server reports what it serves
+(`served_uuid`, `served_digest`, `served_at`); `skill_uuid` is the version served,
+and is still accepted in requests as a deprecated alias of `skill_uuid_or_name`.
+Changes made outside the API (a restore, a script) are picked up within
+`SBS_FOLLOW_RECONCILE_INTERVAL` seconds (default 60). The design is in
+[docs/update-channel.md](docs/update-channel.md).
 
 ## Run SBS with GitHub backend
 

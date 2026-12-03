@@ -195,14 +195,26 @@ In ``disabled`` mode there is no auth layer; the endpoint
 returns 503 ``auth_disabled`` and any bearer on the request is
 ignored.
 
+When an operator has configured a login message
+(``standalone.login_info``), both 401 branches carry it as an
+additive ``login_info`` key alongside the unchanged ``detail``:
+this is the request ``sbs login`` already makes before prompting,
+and the natural "you are not authenticated, here is context"
+moment. See §8 of docs/design/login-info.md. Handled locally
+rather than through an ``app.exception_handler`` so the blast
+radius is this one function and ``POST /auth/login``'s 401 body
+stays byte-identical.
+
 Args:
     request: The incoming request; ``Authorization: Bearer`` is
         resolved directly (this endpoint is in the unauth
-        allow-list, so the middleware does not populate
+        allow-list, so the enforce dependency does not populate
         ``request.state.subject`` for it).
 
 Returns:
-    WhoAmIResponse: ``tenant_id``, ``groups``, and ``roles``.
+    WhoAmIResponse: ``tenant_id``, ``groups``, and ``roles``. Or,
+    on a 401 with a login message configured, a ``JSONResponse``
+    carrying ``detail`` plus ``login_info``.
 
 Raises:
     HTTPException: 401 in ``standalone`` mode when the header is

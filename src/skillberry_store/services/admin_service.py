@@ -280,7 +280,11 @@ class AdminService:
 
             for vnfs_dict in get_object_handler("vnfs").iter_dicts():
                 backup_data["vnfs_servers"].append(
-                    {k: v for k, v in vnfs_dict.items() if k not in ["running", "export_path"]}
+                    {
+                        k: v
+                        for k, v in vnfs_dict.items()
+                        if k not in ["running", "export_path", "served_path"]
+                    }
                 )
 
             json_string = json.dumps(backup_data, indent=2)

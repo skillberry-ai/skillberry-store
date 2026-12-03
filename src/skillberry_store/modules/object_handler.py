@@ -102,13 +102,22 @@ def _bootstrap_dependency_managers() -> None:
             "skill", d["uuid"], d.get("snippet_uuids") or []
         )
 
-    for d in _object_handlers["vmcp"].iter_dicts():
-        if d.get("skill_uuid"):
-            skill_handler.dependency_manager.add("vmcp", d["uuid"], [d["skill_uuid"]])
+    # Only a pinned server depends on its skill (docs/update-channel.md R8). A
+    # follower carries skill_uuid too (the version it serves), so keying on
+    # that field would block deleting the HEAD of a followed name, which is how
+    # a rollback is done.
+    from skillberry_store.modules.skill_binding import (
+        migrate_legacy_record,
+        pinned_skill_uuid,
+    )
 
-    for d in _object_handlers["vnfs"].iter_dicts():
-        if d.get("skill_uuid"):
-            skill_handler.dependency_manager.add("vnfs", d["uuid"], [d["skill_uuid"]])
+    for server_type in ("vmcp", "vnfs"):
+        for d in _object_handlers[server_type].iter_dicts():
+            record = dict(d)
+            migrate_legacy_record(record)
+            pinned = pinned_skill_uuid(record)
+            if pinned:
+                skill_handler.dependency_manager.add(server_type, d["uuid"], [pinned])
 
 
 def get_object_handler(object_type: str) -> "ObjectHandler":

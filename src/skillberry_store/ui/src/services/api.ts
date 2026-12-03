@@ -12,6 +12,7 @@ import type {
   ExecutionResult,
   Plugin,
   PluginActionResult,
+  ApplyUpdateResult,
 } from '@/types';
 import type { CliArtifact, CliFormat, CliPlatform } from '@/types/cli';
 
@@ -66,6 +67,10 @@ export interface ListPagedOptions {
   tags?: string[];
   state?: string;
   sort?: string;
+  fields?: string;
+}
+
+export interface SkillListOptions {
   fields?: string;
 }
 
@@ -197,8 +202,12 @@ export const toolsApi = {
 
 // Skills API
 export const skillsApi = {
-  list: async (): Promise<Skill[]> => {
-    const response = await fetch(`${API_BASE}/skills/`);
+  // `fields` selects the returned fields (default: the server's `narrow`
+  // preset). The skill binding picker asks for `parent` and `created_at`, which
+  // `narrow` omits, to tell the latest version of each name.
+  list: async (options: SkillListOptions = {}): Promise<Skill[]> => {
+    const query = options.fields ? `?${new URLSearchParams({ fields: options.fields })}` : '';
+    const response = await fetch(`${API_BASE}/skills/${query}`);
     return handleResponse<Skill[]>(response);
   },
 
@@ -474,6 +483,9 @@ export const vmcpApi = {
     if (server.state) params.append('state', server.state);
     if (server.port) params.append('port', server.port.toString());
     if (server.skill_uuid) params.append('skill_uuid', server.skill_uuid);
+    // The skill reference: a name follows, a UUID pins (docs/update-channel.md §11.1).
+    if (server.skill_uuid_or_name) params.append('skill_uuid_or_name', server.skill_uuid_or_name);
+    if (server.update_policy) params.append('update_policy', server.update_policy);
     if (server.tags) {
       server.tags.forEach(tag => params.append('tags', tag));
     }
@@ -498,6 +510,9 @@ export const vmcpApi = {
     if (server.state) params.append('state', server.state);
     if (server.port) params.append('port', server.port.toString());
     if (server.skill_uuid) params.append('skill_uuid', server.skill_uuid);
+    // The skill reference: a name follows, a UUID pins (docs/update-channel.md §11.1).
+    if (server.skill_uuid_or_name) params.append('skill_uuid_or_name', server.skill_uuid_or_name);
+    if (server.update_policy) params.append('update_policy', server.update_policy);
     if (server.tags) {
       server.tags.forEach(tag => params.append('tags', tag));
     }
@@ -513,6 +528,15 @@ export const vmcpApi = {
       method: 'DELETE',
     });
     return handleResponse<{ message: string }>(response);
+  },
+
+  // Apply what the server's skill reference resolves to now (§11.8).
+  applyUpdate: async (uuidOrName: string): Promise<ApplyUpdateResult> => {
+    const response = await fetch(
+      `${API_BASE}/vmcp_servers/${encodeURIComponent(uuidOrName)}/apply-update`,
+      { method: 'POST' }
+    );
+    return handleResponse<ApplyUpdateResult>(response);
   },
 
   start: async (name: string): Promise<{ message: string; port: number }> => {
@@ -587,6 +611,9 @@ export const vnfsApi = {
     if (server.state) params.append('state', server.state);
     if (server.port) params.append('port', server.port.toString());
     if (server.skill_uuid) params.append('skill_uuid', server.skill_uuid);
+    // The skill reference: a name follows, a UUID pins (docs/update-channel.md §11.1).
+    if (server.skill_uuid_or_name) params.append('skill_uuid_or_name', server.skill_uuid_or_name);
+    if (server.update_policy) params.append('update_policy', server.update_policy);
     if (server.protocol) params.append('protocol', server.protocol);
     if (server.tags) {
       server.tags.forEach(tag => params.append('tags', tag));
@@ -608,6 +635,9 @@ export const vnfsApi = {
     if (server.state) params.append('state', server.state);
     if (server.port) params.append('port', server.port.toString());
     if (server.skill_uuid) params.append('skill_uuid', server.skill_uuid);
+    // The skill reference: a name follows, a UUID pins (docs/update-channel.md §11.1).
+    if (server.skill_uuid_or_name) params.append('skill_uuid_or_name', server.skill_uuid_or_name);
+    if (server.update_policy) params.append('update_policy', server.update_policy);
     if (server.protocol) params.append('protocol', server.protocol);
     if (server.tags) {
       server.tags.forEach(tag => params.append('tags', tag));
@@ -619,6 +649,15 @@ export const vnfsApi = {
   delete: async (uuid: string): Promise<{ message: string }> => {
     const response = await fetch(`${API_BASE}/vnfs_servers/${uuid}`, { method: 'DELETE' });
     return handleResponse<{ message: string }>(response);
+  },
+
+  // Apply what the server's skill reference resolves to now (§11.8).
+  applyUpdate: async (uuidOrName: string): Promise<ApplyUpdateResult> => {
+    const response = await fetch(
+      `${API_BASE}/vnfs_servers/${encodeURIComponent(uuidOrName)}/apply-update`,
+      { method: 'POST' }
+    );
+    return handleResponse<ApplyUpdateResult>(response);
   },
 
   start: async (name: string): Promise<{ message: string; port: number }> => {

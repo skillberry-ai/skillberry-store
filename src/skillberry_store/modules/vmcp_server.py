@@ -1,12 +1,28 @@
+import asyncio
+import hashlib
+import json
 import logging
 import os
 import socket
 import time
+import weakref
 from dataclasses import dataclass
 
 from prometheus_client import Counter, Histogram
 from pydantic import Field
-from typing import Annotated, Any, Callable, List, Optional, Protocol
+from typing import (
+    Annotated,
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    Mapping,
+    Optional,
+    Protocol,
+    Tuple,
+    Union,
+)
 
 from mcp.server.fastmcp import FastMCP
 from skillberry_store.modules.object_handler import get_object_handler
@@ -65,6 +81,180 @@ def _patch_sse_starlette_for_multi_loop() -> None:
 
 
 _patch_sse_starlette_for_multi_loop()
+
+
+# The tool-manifest fields that shape the MCP tool a client sees, or how the tool
+# executes (docs/update-channel.md §11.3). ``tool_dict_to_mcp_tool`` builds the
+# MCP tool from ``name``, ``description`` and ``params`` (every other key is an
+# extra that ``mcp.types.Tool`` ignores), and ``_HandlerToolSource.execute``
+# uses ``name``, ``module_name``, ``uuid`` and ``dependencies``. ``uuid`` is
+# included because execution reads the module by the pinned manifest's UUID: a
+# new skill version that points at new tool versions with identical content
+# must still swap, or the server would keep running the old tool versions and
+# fail once they are deleted. An allowlist, not a denylist, so a new metadata
+# field can never cause a spurious refresh.
+SURFACE_TOOL_FIELDS: Tuple[str, ...] = (
+    "uuid",
+    "name",
+    "description",
+    "params",
+    "returns",
+    "packaging_format",
+    "packaging_params",
+    "module_name",
+    "dependencies",
+)
+SURFACE_SNIPPET_FIELDS: Tuple[str, ...] = ("name", "description", "content")
+
+
+def surface_digest(
+    tool_manifests: Union[Mapping[str, dict], Iterable[dict]],
+    tool_modules: Mapping[str, Optional[str]],
+    snippets: Iterable[dict],
+) -> str:
+    """Content digest of what a vMCP server serves (docs/update-channel.md §11.3).
+
+    Hashes the canonical JSON (sorted keys, compact separators) of the
+    allowlisted fields of each tool plus its module source, and of each
+    snippet served as a prompt, both sorted by name.
+
+    Args:
+        tool_manifests: Tool manifests, as a ``name -> manifest`` mapping (the
+            shape of ``VirtualMcpServer._tool_manifests``) or an iterable.
+        tool_modules: ``tool name -> module source`` (``None`` when unreadable).
+        snippets: Snippet dicts served as prompts.
+    """
+    manifests = (
+        list(tool_manifests.values())
+        if isinstance(tool_manifests, Mapping)
+        else list(tool_manifests)
+    )
+    tools = []
+    for manifest in manifests:
+        entry = {k: manifest.get(k) for k in SURFACE_TOOL_FIELDS}
+        entry["module"] = tool_modules.get(manifest.get("name"))
+        tools.append(entry)
+    tools.sort(key=lambda t: str(t.get("name")))
+    prompts = [{k: s.get(k) for k in SURFACE_SNIPPET_FIELDS} for s in snippets]
+    prompts.sort(key=lambda p: str(p.get("name")))
+    canonical = json.dumps(
+        {"tools": tools, "prompts": prompts},
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+class FastMCPInternalsError(RuntimeError):
+    """FastMCP no longer exposes what :meth:`VirtualMcpServer.replace_surface`
+    relies on; the caller falls back to restarting the server on its port."""
+
+
+# The only two touch points into FastMCP's internals (docs/update-channel.md
+# §11.7.1). FastMCP (mcp 1.29-1.30) answers tools/list and prompts/list from its
+# ToolManager and PromptManager on every request, so changing them changes what
+# the next list call returns. A unit test pins both against the installed mcp.
+
+
+def fastmcp_replace_tools(mcp: Any, handlers: List[Tuple[Callable, Any]]) -> None:
+    """Replace every tool on ``mcp`` with ``handlers`` (``[(fn, tool), ...]``).
+
+    Uses ``ToolManager.remove_tool`` / ``add_tool``. ``add_tool`` keeps an
+    existing tool of the same name rather than replacing it, so every tool is
+    removed first. Run on the server's own loop, so no list call interleaves.
+    """
+    manager = getattr(mcp, "_tool_manager", None)
+    if manager is None or not all(
+        callable(getattr(manager, attr, None))
+        for attr in ("list_tools", "remove_tool", "add_tool")
+    ):
+        raise FastMCPInternalsError("FastMCP._tool_manager is not usable")
+    for tool in list(manager.list_tools()):
+        manager.remove_tool(tool.name)
+    for fn, tool in handlers:
+        manager.add_tool(fn, name=tool.name, description=tool.description)
+
+
+def fastmcp_replace_prompts(mcp: Any, prompts: List[Any]) -> None:
+    """Replace every prompt on ``mcp``, in one assignment of the mapping."""
+    manager = getattr(mcp, "_prompt_manager", None)
+    if manager is None or not isinstance(getattr(manager, "_prompts", None), dict):
+        raise FastMCPInternalsError("FastMCP._prompt_manager._prompts is not usable")
+    manager._prompts = {prompt.name: prompt for prompt in prompts}
+
+
+# How long replace_surface waits for the swap on the server's loop.
+SURFACE_SWAP_TIMEOUT_SECONDS = 30
+
+# The MCP request types whose handlers record the calling session, so that a
+# swap can tell every connected client that the lists changed (§11.7.4).
+_TRACKED_REQUESTS = (
+    "ListToolsRequest",
+    "ListPromptsRequest",
+    "CallToolRequest",
+    "GetPromptRequest",
+)
+
+
+def fastmcp_track_sessions(mcp: Any, track: Callable[[Any], None]) -> None:
+    """Wrap FastMCP's list and call handlers to report the calling session.
+
+    The low-level server sets the request context before it calls a request
+    handler, so ``request_context.session`` is the session that asked. Sessions
+    that have only initialized are not tracked: they see the change on their
+    first list call.
+    """
+    from mcp import types
+
+    server = getattr(mcp, "_mcp_server", None)
+    handlers = getattr(server, "request_handlers", None)
+    if not isinstance(handlers, dict):
+        raise FastMCPInternalsError(
+            "FastMCP._mcp_server.request_handlers is not usable"
+        )
+    for name in _TRACKED_REQUESTS:
+        request_type = getattr(types, name, None)
+        original = handlers.get(request_type) if request_type is not None else None
+        if original is None:
+            continue
+
+        async def wrapped(req, _original=original):
+            try:
+                track(server.request_context.session)
+            except LookupError:
+                pass  # no request context: nothing to track
+            return await _original(req)
+
+        handlers[request_type] = wrapped
+
+
+def fastmcp_advertise_list_changed(mcp: Any) -> None:
+    """Advertise ``listChanged`` for tools and prompts at initialization.
+
+    FastMCP creates its initialization options with default notification
+    options, which declare ``listChanged: false``. A server that sends
+    list-changed notifications should say so, so clients that honour the
+    capability listen for them.
+    """
+    from mcp.server.lowlevel.server import NotificationOptions
+
+    server = getattr(mcp, "_mcp_server", None)
+    create = getattr(server, "create_initialization_options", None)
+    if not callable(create):
+        raise FastMCPInternalsError(
+            "FastMCP._mcp_server.create_initialization_options is missing"
+        )
+
+    def create_with_list_changed(
+        notification_options=None, experimental_capabilities=None
+    ):
+        options = notification_options or NotificationOptions()
+        options.tools_changed = True
+        options.prompts_changed = True
+        return create(options, experimental_capabilities)
+
+    server.create_initialization_options = create_with_list_changed
 
 
 class ToolSource(Protocol):
@@ -128,6 +318,16 @@ class _HandlerToolSource:
     def get_manifest(self, uuid: str) -> dict:
         return self.handler.read_dict(uuid)
 
+    def read_module(self, manifest: dict) -> Any:
+        """Read a tool's module source from its UUID subdirectory.
+
+        The one read both execution and the surface digest use, so the digest
+        hashes exactly the source a call would run (§11.3).
+        """
+        return self.handler.read_file(
+            manifest.get("uuid"), manifest.get("module_name"), raw_content=True
+        )
+
     async def execute(self, manifest: dict, parameters: dict, env_id: str) -> dict:
         from skillberry_store.modules.file_executor import FileExecutor
         from skillberry_store.services.registry import get_service
@@ -144,9 +344,7 @@ class _HandlerToolSource:
             raise ValueError(f"Tool '{tool_name}' has no uuid in cached manifest")
 
         # Read the module file from the tool's UUID subdirectory.
-        module_content = self.handler.read_file(
-            tool_uuid, module_name, raw_content=True
-        )
+        module_content = self.read_module(manifest)
         if not isinstance(module_content, str):
             raise ValueError(f"Could not read module for tool '{tool_name}'")
 
@@ -289,6 +487,7 @@ class VirtualMcpServer:
 
         self._register_tools()
         self._register_prompts()
+        self._enable_list_changed_notifications()
         self._start_server()
         logging.info(
             f"VirtualMcpServer '{name}' created and started on port {self.port} with {len(self.tool_uuids)} tools and {len(self.snippet_uuids)} prompts"
@@ -319,6 +518,12 @@ class VirtualMcpServer:
             bool: True if the port is available, False otherwise.
         """
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            # SO_REUSEADDR, as cheroot and uvicorn set on their listeners: the
+            # probe must refuse only a live listener, not a port in TIME_WAIT.
+            # A server's own stop() leaves one (cheroot connects to itself to
+            # unblock accept()), so without it an update that keeps the port
+            # failed at random with "Port N is not available".
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 s.bind(("", port))
                 return True
@@ -343,6 +548,27 @@ class VirtualMcpServer:
             port += 1
         return port
 
+    def _read_manifests(self, tool_uuids: List[str]) -> Dict[str, dict]:
+        """Resolve tool UUIDs to a fresh ``name -> manifest`` dict.
+
+        Pure data resolution — no FastMCP involvement, no mutation of the
+        server's cache — so it serves both ``_load_manifests`` and
+        :meth:`gather_surface`.
+        """
+        manifests: Dict[str, dict] = {}
+        for tool_uuid in tool_uuids:
+            try:
+                tool_dict = self.tool_source.get_manifest(tool_uuid)
+                tool_name = tool_dict.get("name")
+                if not tool_name:
+                    logger.warning("Tool UUID %s has no name; skipping", tool_uuid)
+                    continue
+                manifests[tool_name] = tool_dict
+                logger.debug("Loaded tool UUID %s as '%s'", tool_uuid, tool_name)
+            except Exception as e:
+                logging.warning(f"Failed to get tool UUID {tool_uuid}: {e}")
+        return manifests
+
     def _load_manifests(self) -> dict:
         """Resolve this server's tool UUIDs to manifests and cache them.
 
@@ -355,19 +581,183 @@ class VirtualMcpServer:
             dict: the cache, mapping tool name -> manifest.
         """
         logger.debug("Loading manifests for tool UUIDs: %s", self.tool_uuids)
-        for tool_uuid in self.tool_uuids:
-            try:
-                tool_dict = self.tool_source.get_manifest(tool_uuid)
-                tool_name = tool_dict.get("name")
-                if not tool_name:
-                    logger.warning("Tool UUID %s has no name; skipping", tool_uuid)
-                    continue
-                self._tool_manifests[tool_name] = tool_dict
-                logger.debug("Loaded tool UUID %s as '%s'", tool_uuid, tool_name)
-            except Exception as e:
-                logging.warning(f"Failed to get tool UUID {tool_uuid}: {e}")
+        self._tool_manifests.update(self._read_manifests(self.tool_uuids))
         logger.debug("Loaded %d tool manifest(s)", len(self._tool_manifests))
         return self._tool_manifests
+
+    def gather_surface(
+        self,
+        tool_uuids: Optional[List[str]] = None,
+        snippet_uuids: Optional[List[str]] = None,
+    ) -> Tuple[Dict[str, dict], Dict[str, Optional[str]], List[dict]]:
+        """Gather the inputs of :func:`surface_digest` for a set of UUIDs.
+
+        Defaults to the UUIDs this server serves. This is the single gathering
+        path for every digest, at startup and on refresh, so the two can never
+        disagree and cause a spurious refresh after a boot (§11.3).
+
+        Returns:
+            ``(tool_manifests, tool_modules, snippets)``.
+        """
+        tool_uuids = self.tool_uuids if tool_uuids is None else tool_uuids
+        snippet_uuids = self.snippet_uuids if snippet_uuids is None else snippet_uuids
+        manifests = self._read_manifests(tool_uuids)
+        modules: Dict[str, Optional[str]] = {}
+        read_module = getattr(self.tool_source, "read_module", None)
+        for tool_name, manifest in manifests.items():
+            content = None
+            if read_module is not None:
+                try:
+                    content = read_module(manifest)
+                except Exception as e:
+                    logger.warning(f"Could not read module for tool '{tool_name}': {e}")
+            modules[tool_name] = content if isinstance(content, str) else None
+        snippets = self._read_snippets(snippet_uuids)
+        return manifests, modules, snippets
+
+    def compute_surface_digest(
+        self,
+        tool_uuids: Optional[List[str]] = None,
+        snippet_uuids: Optional[List[str]] = None,
+    ) -> str:
+        """:func:`surface_digest` of what these UUIDs (default: this server) serve."""
+        return surface_digest(*self.gather_surface(tool_uuids, snippet_uuids))
+
+    # ------------------------------------------------------------------
+    # MCP notifications (docs/update-channel.md §11.7.4) — best effort
+    # ------------------------------------------------------------------
+
+    def _enable_list_changed_notifications(self) -> None:
+        """Track connected sessions and advertise list-changed support."""
+        self._sessions: "weakref.WeakSet" = weakref.WeakSet()
+        try:
+            fastmcp_track_sessions(self.mcp, self._track_session)
+            fastmcp_advertise_list_changed(self.mcp)
+        except FastMCPInternalsError as exc:
+            # Notifications are best effort: clients still see a swap on their
+            # next list call or reconnect.
+            logger.warning(
+                f"List-changed notifications disabled for '{self.name}': {exc}"
+            )
+
+    def _track_session(self, session: Any) -> None:
+        sessions = getattr(self, "_sessions", None)
+        if sessions is not None and session is not None:
+            sessions.add(session)
+
+    def tracked_sessions(self) -> List[Any]:
+        """The sessions that have made a request and are still referenced."""
+        return list(getattr(self, "_sessions", ()))
+
+    def _broadcast(self, make_coroutine: Callable[[Any], Any], what: str) -> None:
+        """Schedule ``make_coroutine(session)`` for every tracked session on the
+        server's loop. Fire and forget: a session that has disconnected or
+        raises is skipped (and forgotten)."""
+        sessions = self.tracked_sessions()
+        loop = getattr(self, "_loop", None)
+        if not sessions or loop is None or not loop.is_running():
+            return
+
+        async def _send_all() -> None:
+            for session in sessions:
+                try:
+                    await make_coroutine(session)
+                except Exception as exc:
+                    logger.debug(
+                        f"Skipping a session for {what} on '{self.name}': {exc}"
+                    )
+                    try:
+                        self._sessions.discard(session)
+                    except Exception:
+                        pass
+
+        try:
+            asyncio.run_coroutine_threadsafe(_send_all(), loop)
+        except RuntimeError as exc:  # the loop closed meanwhile
+            logger.debug(f"Could not schedule {what} on '{self.name}': {exc}")
+
+    def notify_list_changed(self) -> None:
+        """Tell connected clients that the tool and prompt lists changed."""
+
+        async def send(session) -> None:
+            await session.send_tool_list_changed()
+            await session.send_prompt_list_changed()
+
+        self._broadcast(send, "list-changed notifications")
+
+    def notify_pending(
+        self, pending_uuid: Optional[str], digest: Optional[str]
+    ) -> None:
+        """Tell connected clients that an update is waiting (``notify`` policy)."""
+        message = (
+            f"A newer version of this server's skill is available ({pending_uuid}, "
+            f"{digest}); it is applied when someone calls apply-update."
+        )
+
+        async def send(session) -> None:
+            await session.send_log_message(
+                level="info", data=message, logger="skillberry-store"
+            )
+
+        self._broadcast(send, "a pending-update message")
+
+    def replace_surface(self, tool_uuids: List[str], snippet_uuids: List[str]) -> None:
+        """Serve these tools and prompts from now on, in place (§11.7.1).
+
+        No restart and no port rebinding, so connected clients keep their
+        session and their next list call returns the new surface.
+
+        - The new manifests are loaded into a **new** dict, which is then
+          rebound. ``invoke_tool`` reads the manifest once per call, so a call
+          already running finishes on the old manifest.
+        - FastMCP's registrations are replaced on the server's own loop, or
+          directly when the server has no transport (in-process mode).
+
+        Raises:
+            FastMCPInternalsError: FastMCP's internals moved (after an
+                upgrade); the manager then restarts the server on its port.
+        """
+        manifests = self._read_manifests(list(tool_uuids))
+        mcp_tools = []
+        for tool_name, tool_dict in manifests.items():
+            try:
+                mcp_tools.append(self.tool_dict_to_mcp_tool(tool_dict))
+            except Exception as e:
+                logging.warning(f"Failed to convert tool '{tool_name}': {e}")
+        snippets = self._read_snippets(list(snippet_uuids))
+        handlers = self._build_tool_handlers(mcp_tools) if self.mcp is not None else []
+        prompts = self._build_prompts(snippets) if self.mcp is not None else []
+
+        def _apply() -> None:
+            if self.mcp is not None:
+                fastmcp_replace_tools(self.mcp, handlers)
+                fastmcp_replace_prompts(self.mcp, prompts)
+            self._tool_manifests = manifests
+            self.tool_uuids = list(tool_uuids)
+            self.snippet_uuids = list(snippet_uuids)
+
+        loop = getattr(self, "_loop", None)
+        if self.mcp is not None and loop is not None and loop.is_running():
+            import concurrent.futures
+
+            done: concurrent.futures.Future = concurrent.futures.Future()
+
+            def _run() -> None:
+                try:
+                    _apply()
+                    done.set_result(None)
+                except BaseException as exc:  # surfaced to the caller below
+                    done.set_exception(exc)
+
+            loop.call_soon_threadsafe(_run)
+            done.result(timeout=SURFACE_SWAP_TIMEOUT_SECONDS)
+        else:
+            _apply()
+        logger.info(
+            f"VirtualMcpServer '{self.name}' now serves {len(manifests)} tool(s) "
+            f"and {len(prompts) if self.mcp is not None else len(snippets)} prompt(s)"
+        )
+        self.notify_list_changed()
 
     def tool_names(self) -> List[str]:
         """Names of the tools this server serves, as registered."""
@@ -402,9 +792,13 @@ class VirtualMcpServer:
         Returns:
             List[dict]: A list of snippet dictionaries
         """
-        logger.debug("Loading snippet UUIDs: %s", self.snippet_uuids)
+        return self._read_snippets(self.snippet_uuids)
+
+    def _read_snippets(self, snippet_uuids: List[str]) -> List[dict]:
+        """Resolve snippet UUIDs to snippet dicts, skipping unreadable ones."""
+        logger.debug("Loading snippet UUIDs: %s", snippet_uuids)
         snippets = []
-        for snippet_uuid in self.snippet_uuids:
+        for snippet_uuid in snippet_uuids:
             try:
                 snippet_dict = self.snippet_source.get_manifest(snippet_uuid)
                 logger.debug(
@@ -418,11 +812,25 @@ class VirtualMcpServer:
         logger.debug("Returning %d snippet(s)", len(snippets))
         return snippets
 
-    def _register_tools(self):
+    def _register_tools(self, tools: Optional[List[Any]] = None):
         """
         Register tools with the FastMCP server.
+
+        Args:
+            tools: ``mcp.types.Tool`` objects to register; defaults to this
+                server's tools. ``replace_surface`` builds its handlers through
+                the same :meth:`_build_tool_handlers`, so a swapped-in tool
+                behaves exactly like one registered at construction.
         """
-        tools = self.list_tools()
+        if tools is None:
+            tools = self.list_tools()
+        for handler, tool in self._build_tool_handlers(tools):
+            # Use FastMCP's add_tool method
+            self.mcp.add_tool(handler, name=tool.name, description=tool.description)
+
+    def _build_tool_handlers(self, tools: List[Any]) -> List[Tuple[Callable, Any]]:
+        """Build the MCP handler for each tool: ``[(handler, tool), ...]``."""
+        built: List[Tuple[Callable, Any]] = []
         for tool in tools:
             # Create a dynamic function with the correct signature based on the tool's parameters
             def make_handler(tool_name, tool_schema):
@@ -574,17 +982,29 @@ class VirtualMcpServer:
                 return handler
 
             handler = make_handler(tool.name, tool.__dict__)
+            built.append((handler, tool))
+        return built
 
-            # Use FastMCP's add_tool method
-            self.mcp.add_tool(handler, name=tool.name, description=tool.description)
-
-    def _register_prompts(self):
+    def _register_prompts(self, snippets: Optional[List[dict]] = None):
         """
         Register snippets as prompts with the FastMCP server.
 
-        Uses the @prompt decorator pattern to register each snippet as an MCP prompt.
+        Args:
+            snippets: snippet dicts to register; defaults to this server's
+                snippets. Built through :meth:`_build_prompts`, shared with
+                ``replace_surface``.
         """
-        snippets = self.list_snippets()
+        if snippets is None:
+            snippets = self.list_snippets()
+        for prompt in self._build_prompts(snippets):
+            self.mcp.add_prompt(prompt)
+            logging.info(f"Registered prompt '{prompt.name}' with MCP server")
+
+    def _build_prompts(self, snippets: List[dict]) -> List[Any]:
+        """Build an MCP ``Prompt`` for each servable snippet."""
+        from mcp.server.fastmcp.prompts import Prompt
+
+        built: List[Any] = []
         for snippet in snippets:
             try:
                 snippet_name = snippet.get("name")
@@ -605,23 +1025,25 @@ class VirtualMcpServer:
                     )
                     continue
 
-                # Create a prompt function with proper closure
+                # Create a prompt function with proper closure. This is what
+                # FastMCP's @prompt decorator does, minus the registration.
                 def make_prompt_func(name, desc, content):
-                    # Use the @prompt decorator from FastMCP
-                    @self.mcp.prompt(name=name, description=desc)
                     def prompt_func():
                         """Returns the snippet content as a prompt."""
                         return content
 
-                    return prompt_func
+                    return Prompt.from_function(
+                        prompt_func, name=name, description=desc
+                    )
 
-                # Register the prompt
-                make_prompt_func(snippet_name, snippet_description, snippet_content)
-                logging.info(f"Registered prompt '{snippet_name}' with MCP server")
+                built.append(
+                    make_prompt_func(snippet_name, snippet_description, snippet_content)
+                )
             except Exception as e:
                 logging.error(
                     f"Failed to register prompt for snippet {snippet.get('name', 'unknown')}: {e}"
                 )
+        return built
 
     async def invoke_tool(self, tool_name: str, parameters: dict, env_id: str):
         """

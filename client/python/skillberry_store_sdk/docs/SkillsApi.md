@@ -17,7 +17,7 @@ Method | HTTP request | Description
 
 
 # **create_skill**
-> object create_skill(name=name, uuid=uuid, version=version, description=description, state=state, tags=tags, extra=extra, parent=parent, created_at=created_at, modified_at=modified_at, tool_uuids=tool_uuids, snippet_uuids=snippet_uuids)
+> object create_skill(name=name, uuid=uuid, version=version, description=description, state=state, tags=tags, extra=extra, parent=parent, created_at=created_at, modified_at=modified_at, tool_uuids=tool_uuids, snippet_uuids=snippet_uuids, npx_publish=npx_publish)
 
 Create Skill
 
@@ -66,10 +66,11 @@ with skillberry_store_sdk.ApiClient(configuration) as api_client:
     modified_at = 'modified_at_example' # str | ISO 8601 timestamp when last modified (optional)
     tool_uuids = ['tool_uuids_example'] # List[Optional[str]] | Ordered list of tool UUIDs that comprise this skill (optional)
     snippet_uuids = ['snippet_uuids_example'] # List[Optional[str]] | Ordered list of snippet UUIDs that comprise this skill (optional)
+    npx_publish = True # bool | Whether this skill is published for `npx skills add`. Consulted ONLY when the store's own `npx_publish` is `selective` — under `true` or `false` the store-wide setting decides and this is ignored. Unset means not published, so a skill is opted in deliberately. Changing it needs the `skills:update` permission, like any other manifest edit. (optional)
 
     try:
         # Create Skill
-        api_response = api_instance.create_skill(name=name, uuid=uuid, version=version, description=description, state=state, tags=tags, extra=extra, parent=parent, created_at=created_at, modified_at=modified_at, tool_uuids=tool_uuids, snippet_uuids=snippet_uuids)
+        api_response = api_instance.create_skill(name=name, uuid=uuid, version=version, description=description, state=state, tags=tags, extra=extra, parent=parent, created_at=created_at, modified_at=modified_at, tool_uuids=tool_uuids, snippet_uuids=snippet_uuids, npx_publish=npx_publish)
         print("The response of SkillsApi->create_skill:\n")
         pprint(api_response)
     except Exception as e:
@@ -95,6 +96,7 @@ Name | Type | Description  | Notes
  **modified_at** | **str**| ISO 8601 timestamp when last modified | [optional] 
  **tool_uuids** | [**List[Optional[str]]**](str.md)| Ordered list of tool UUIDs that comprise this skill | [optional] 
  **snippet_uuids** | [**List[Optional[str]]**](str.md)| Ordered list of snippet UUIDs that comprise this skill | [optional] 
+ **npx_publish** | **bool**| Whether this skill is published for &#x60;npx skills add&#x60;. Consulted ONLY when the store&#39;s own &#x60;npx_publish&#x60; is &#x60;selective&#x60; — under &#x60;true&#x60; or &#x60;false&#x60; the store-wide setting decides and this is ignored. Unset means not published, so a skill is opted in deliberately. Changing it needs the &#x60;skills:update&#x60; permission, like any other manifest edit. | [optional] 
 
 ### Return type
 
@@ -381,7 +383,7 @@ No authorization required
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
 # **get_skill**
-> object get_skill(uuid_or_name, fields=fields)
+> object get_skill(uuid_or_name, fields=fields, npx_agent=npx_agent)
 
 Get Skill
 
@@ -425,11 +427,12 @@ with skillberry_store_sdk.ApiClient(configuration) as api_client:
     # Create an instance of the API class
     api_instance = skillberry_store_sdk.SkillsApi(api_client)
     uuid_or_name = 'uuid_or_name_example' # str | 
-    fields = 'fields_example' # str | Field selection. 'minimal' returns uuid only. Omit or 'narrow' for the UI listing set (default; tool_uuids and snippet_uuids only, no inlining). 'wide' returns every persisted manifest field. 'full' returns the complete object with inlined ``tools`` / ``snippets`` populated. Or supply a comma-separated allowlist. (optional)
+    fields = 'fields_example' # str | Field selection. 'minimal' returns uuid only. Omit or 'narrow' for the UI listing set (default; tool_uuids and snippet_uuids only, no inlining). 'wide' returns every persisted manifest field. 'full' returns the complete object with inlined ``tools`` / ``snippets`` populated. Or supply a comma-separated allowlist — include '_npx_install' for this skill's `npx skills add` command (opt-in only, never returned by a preset; omitted for a superseded version). (optional)
+    npx_agent = 'npx_agent_example' # str | Agent to pin with `-a` in the '_npx_install' command (default 'claude-code'). This is what the UI's agent picker sends, so the command string has exactly one author. Passing it also REQUESTS '_npx_install' — it has no other effect. Note that no preset, 'full' included, returns that field: it is a capability URL, so it is opt-in only. (optional)
 
     try:
         # Get Skill
-        api_response = api_instance.get_skill(uuid_or_name, fields=fields)
+        api_response = api_instance.get_skill(uuid_or_name, fields=fields, npx_agent=npx_agent)
         print("The response of SkillsApi->get_skill:\n")
         pprint(api_response)
     except Exception as e:
@@ -444,7 +447,8 @@ with skillberry_store_sdk.ApiClient(configuration) as api_client:
 Name | Type | Description  | Notes
 ------------- | ------------- | ------------- | -------------
  **uuid_or_name** | **str**|  | 
- **fields** | **str**| Field selection. &#39;minimal&#39; returns uuid only. Omit or &#39;narrow&#39; for the UI listing set (default; tool_uuids and snippet_uuids only, no inlining). &#39;wide&#39; returns every persisted manifest field. &#39;full&#39; returns the complete object with inlined &#x60;&#x60;tools&#x60;&#x60; / &#x60;&#x60;snippets&#x60;&#x60; populated. Or supply a comma-separated allowlist. | [optional] 
+ **fields** | **str**| Field selection. &#39;minimal&#39; returns uuid only. Omit or &#39;narrow&#39; for the UI listing set (default; tool_uuids and snippet_uuids only, no inlining). &#39;wide&#39; returns every persisted manifest field. &#39;full&#39; returns the complete object with inlined &#x60;&#x60;tools&#x60;&#x60; / &#x60;&#x60;snippets&#x60;&#x60; populated. Or supply a comma-separated allowlist — include &#39;_npx_install&#39; for this skill&#39;s &#x60;npx skills add&#x60; command (opt-in only, never returned by a preset; omitted for a superseded version). | [optional] 
+ **npx_agent** | **str**| Agent to pin with &#x60;-a&#x60; in the &#39;_npx_install&#39; command (default &#39;claude-code&#39;). This is what the UI&#39;s agent picker sends, so the command string has exactly one author. Passing it also REQUESTS &#39;_npx_install&#39; — it has no other effect. Note that no preset, &#39;full&#39; included, returns that field: it is a capability URL, so it is opt-in only. | [optional] 
 
 ### Return type
 
@@ -567,7 +571,7 @@ No authorization required
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
 # **list_skills**
-> object list_skills(fields=fields, search=search, tags=tags, state=state, sort=sort, limit=limit, offset=offset)
+> object list_skills(fields=fields, search=search, tags=tags, state=state, sort=sort, limit=limit, offset=offset, npx_agent=npx_agent)
 
 List Skills
 
@@ -599,17 +603,18 @@ configuration = skillberry_store_sdk.Configuration(
 with skillberry_store_sdk.ApiClient(configuration) as api_client:
     # Create an instance of the API class
     api_instance = skillberry_store_sdk.SkillsApi(api_client)
-    fields = 'fields_example' # str | Field selection. 'minimal' returns uuid only. Omit or 'narrow' for the UI listing set — no inlining; use tool_uuids/snippet_uuids (default). 'wide' returns every persisted manifest field (no inlining). 'full' returns the complete object with the '_populate' mechanism running — 'tools' and 'snippets' are inlined from tool_uuids/snippet_uuids. Or supply a comma-separated allowlist of field names (include '_populate' to trigger inlining). (optional)
+    fields = 'fields_example' # str | Field selection. 'minimal' returns uuid only. Omit or 'narrow' for the UI listing set — no inlining; use tool_uuids/snippet_uuids (default). 'wide' returns every persisted manifest field (no inlining). 'full' returns the complete object with the '_populate' mechanism running — 'tools' and 'snippets' are inlined from tool_uuids/snippet_uuids. Or supply a comma-separated allowlist of field names (include '_populate' to trigger inlining, or '_npx_install' for each skill's `npx skills add` command — opt-in only, never returned by a preset). (optional)
     search = 'search_example' # str | Case-insensitive substring over name + description. (optional)
     tags = ['tags_example'] # List[str] | Repeat to filter by multiple tags (AND semantics). Namespace tags are ordinary tags — pass ``namespace:xyz`` to filter by namespace. (optional)
     state = 'state_example' # str | Exact-match lifecycle state filter. (optional)
     sort = 'sort_example' # str | ``field:direction`` (e.g. ``name:asc``). Defaults to ``modified_at:desc``. (optional)
     limit = 56 # int | Max items to return. Setting ``limit`` (or ``offset``) switches the response to a ``{items, total, offset, limit}`` envelope. Omit both for the legacy bare array. (optional)
     offset = 56 # int | Page offset. (optional)
+    npx_agent = 'npx_agent_example' # str | Agent to pin with `-a` in the '_npx_install' command (default 'claude-code'). Passing this also REQUESTS '_npx_install' — it has no other effect, so asking which agent to target is asking for the command. (optional)
 
     try:
         # List Skills
-        api_response = api_instance.list_skills(fields=fields, search=search, tags=tags, state=state, sort=sort, limit=limit, offset=offset)
+        api_response = api_instance.list_skills(fields=fields, search=search, tags=tags, state=state, sort=sort, limit=limit, offset=offset, npx_agent=npx_agent)
         print("The response of SkillsApi->list_skills:\n")
         pprint(api_response)
     except Exception as e:
@@ -623,13 +628,14 @@ with skillberry_store_sdk.ApiClient(configuration) as api_client:
 
 Name | Type | Description  | Notes
 ------------- | ------------- | ------------- | -------------
- **fields** | **str**| Field selection. &#39;minimal&#39; returns uuid only. Omit or &#39;narrow&#39; for the UI listing set — no inlining; use tool_uuids/snippet_uuids (default). &#39;wide&#39; returns every persisted manifest field (no inlining). &#39;full&#39; returns the complete object with the &#39;_populate&#39; mechanism running — &#39;tools&#39; and &#39;snippets&#39; are inlined from tool_uuids/snippet_uuids. Or supply a comma-separated allowlist of field names (include &#39;_populate&#39; to trigger inlining). | [optional] 
+ **fields** | **str**| Field selection. &#39;minimal&#39; returns uuid only. Omit or &#39;narrow&#39; for the UI listing set — no inlining; use tool_uuids/snippet_uuids (default). &#39;wide&#39; returns every persisted manifest field (no inlining). &#39;full&#39; returns the complete object with the &#39;_populate&#39; mechanism running — &#39;tools&#39; and &#39;snippets&#39; are inlined from tool_uuids/snippet_uuids. Or supply a comma-separated allowlist of field names (include &#39;_populate&#39; to trigger inlining, or &#39;_npx_install&#39; for each skill&#39;s &#x60;npx skills add&#x60; command — opt-in only, never returned by a preset). | [optional] 
  **search** | **str**| Case-insensitive substring over name + description. | [optional] 
  **tags** | [**List[str]**](str.md)| Repeat to filter by multiple tags (AND semantics). Namespace tags are ordinary tags — pass &#x60;&#x60;namespace:xyz&#x60;&#x60; to filter by namespace. | [optional] 
  **state** | **str**| Exact-match lifecycle state filter. | [optional] 
  **sort** | **str**| &#x60;&#x60;field:direction&#x60;&#x60; (e.g. &#x60;&#x60;name:asc&#x60;&#x60;). Defaults to &#x60;&#x60;modified_at:desc&#x60;&#x60;. | [optional] 
  **limit** | **int**| Max items to return. Setting &#x60;&#x60;limit&#x60;&#x60; (or &#x60;&#x60;offset&#x60;&#x60;) switches the response to a &#x60;&#x60;{items, total, offset, limit}&#x60;&#x60; envelope. Omit both for the legacy bare array. | [optional] 
  **offset** | **int**| Page offset. | [optional] 
+ **npx_agent** | **str**| Agent to pin with &#x60;-a&#x60; in the &#39;_npx_install&#39; command (default &#39;claude-code&#39;). Passing this also REQUESTS &#39;_npx_install&#39; — it has no other effect, so asking which agent to target is asking for the command. | [optional] 
 
 ### Return type
 

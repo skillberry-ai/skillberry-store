@@ -461,7 +461,7 @@ class ToolsService:
         set_tool_module_counter.inc()
         try:
             uuid = self._resolve_uuid(uuid_or_name)
-            with self.handler.read_lock(uuid):
+            with self.handler.write_lock(uuid):
                 tool = self.handler.read_dict(uuid)
                 if tool.get("packaging_format") == "mcp":
                     raise ValueError(
@@ -472,6 +472,16 @@ class ToolsService:
                 if not module_name:
                     raise ValueError(f"Tool '{uuid_or_name}' has no module file")
                 self.handler.write_file(uuid, module_name, content)
+                # A module edit changes the tool's content, exactly like an
+                # update does (docs/update-channel.md §11.4, D14): bump
+                # modified_at, which the npx archive cache keys on, and emit the
+                # event that reaches servers following a skill that uses it.
+                updated = {
+                    **tool,
+                    "modified_at": datetime.now(timezone.utc).isoformat(),
+                }
+                self.handler.write_dict(uuid, updated)
+                emit_content_updated("tool", uuid)
         except (KeyError, ValueError):
             raise
         except Exception as e:

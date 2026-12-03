@@ -190,6 +190,17 @@ VMCP_FIELD_TAGS: FieldTags = {
     "_enhance":    {"narrow", "wide", "full"},
     "running":     {"narrow", "wide", "full"},
     "runtime":     {"narrow", "wide", "full"},
+    # The skill binding and its served state (docs/update-channel.md §11.1).
+    # The reference, policy, status and pending version are in ``narrow`` so
+    # the list pages can show "Follows" / "Pinned" / "Update available".
+    "skill_uuid_or_name": {"narrow", "wide", "full"},
+    "update_policy":      {"narrow", "wide", "full"},
+    "follow_status":      {"narrow", "wide", "full"},
+    "pending_uuid":       {"narrow", "wide", "full"},
+    "served_uuid":        {"wide", "full"},
+    "served_digest":      {"wide", "full"},
+    "served_at":          {"wide", "full"},
+    "pending_digest":     {"wide", "full"},
 }
 
 VNFS_FIELD_TAGS: FieldTags = {
@@ -209,6 +220,18 @@ VNFS_FIELD_TAGS: FieldTags = {
     "_enhance":    {"narrow", "wide", "full"},
     "running":     {"narrow", "wide", "full"},
     "export_path": {"narrow", "wide", "full"},
+    "served_path": {"narrow", "wide", "full"},
+    # The skill binding and its served state (docs/update-channel.md §11.1).
+    # The reference, policy, status and pending version are in ``narrow`` so
+    # the list pages can show "Follows" / "Pinned" / "Update available".
+    "skill_uuid_or_name": {"narrow", "wide", "full"},
+    "update_policy":      {"narrow", "wide", "full"},
+    "follow_status":      {"narrow", "wide", "full"},
+    "pending_uuid":       {"narrow", "wide", "full"},
+    "served_uuid":        {"wide", "full"},
+    "served_digest":      {"wide", "full"},
+    "served_at":          {"wide", "full"},
+    "pending_digest":     {"wide", "full"},
 }
 
 # ─── opt-in-only fields ────────────────────────────────────────────────
