@@ -214,6 +214,22 @@ UI_TEST_ARGS ?=
 ui-test: $(UI_NM_STAMP) ## Run the UI unit tests (vitest; UI_TEST_ARGS to scope, see note)
 	@cd $(UI_DIR) && npx vitest run $(UI_TEST_ARGS)
 
+# The Playwright GUI suite (ui/e2e) drives the built UI in a real browser. Under
+# `make test` / `make test-e2e` it runs inside pytest, against the store the
+# suite starts anyway (src/skillberry_store/tests/e2e/test_ui_playwright.py);
+# `ui-e2e` runs it by hand against an already running store, e.g. `make run`.
+#
+# The browser lives in Playwright's own cache, so `ui-e2e-browsers` is a no-op
+# once it is there. On a fresh Linux host chromium also needs system libraries;
+# where there is root (CI) pass PLAYWRIGHT_WITH_DEPS=1 to install those too.
+PLAYWRIGHT_WITH_DEPS ?=
+.PHONY: ui-e2e ui-e2e-browsers
+ui-e2e-browsers: $(UI_NM_STAMP) ## Install the chromium the Playwright GUI suite runs in
+	@cd $(UI_DIR) && npx playwright install $(if $(filter 1 true yes,$(PLAYWRIGHT_WITH_DEPS)),--with-deps) chromium
+
+ui-e2e: ui-e2e-browsers ## Run the Playwright GUI suite against a running store (PLAYWRIGHT_BASE_URL, default :8000)
+	@cd $(UI_DIR) && PLAYWRIGHT_BASE_URL=$${PLAYWRIGHT_BASE_URL:-http://localhost:8000} npx playwright test --reporter=line
+
 # `dist` is gitignored and neither `make test` nor `make test-e2e` built it, so
 # `ui_dist.exists()` was always false in CI: the /ui mount, root redirect, SPA
 # fallback, cache headers, traversal guard and the RBAC allow-list entries were
