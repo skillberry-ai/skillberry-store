@@ -307,6 +307,10 @@ def _service(
     tens of seconds per fixture would make the suite unusable. The rebuild path
     itself is covered by the mechanism-choice tests, which assert on the decision
     rather than running a compiler.
+
+    Either way the toolchain is stubbed rather than discovered, so the outcome
+    does not depend on whether the host running the tests has Go installed.
+    ``toolchain=True`` is therefore only for tests that never invoke it.
     """
     service = CliArtifactService(
         CliArtifactSettings(enabled=enabled),
@@ -315,8 +319,8 @@ def _service(
         dist_dir=tmp_path / "dist",
         artifacts_dir=prebuilt_dir,
     )
-    if not toolchain:
-        service._go_binary = lambda: None  # type: ignore[method-assign]
+    go_binary = str(tmp_path / "go-not-run" / "bin" / "go") if toolchain else None
+    service._go_binary = lambda: go_binary  # type: ignore[method-assign]
     return service
 
 
