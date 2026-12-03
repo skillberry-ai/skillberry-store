@@ -139,6 +139,7 @@ describe('VMCPServerDetailPage - Edge Cases and Stress Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       };
 
       vi.mocked(useMCPClient).mockReturnValue(mockClient);
@@ -184,6 +185,7 @@ describe('VMCPServerDetailPage - Edge Cases and Stress Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       };
 
       vi.mocked(useMCPClient).mockReturnValue(mockClient);
@@ -219,6 +221,7 @@ describe('VMCPServerDetailPage - Edge Cases and Stress Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       // First attempt fails
@@ -268,6 +271,7 @@ describe('VMCPServerDetailPage - Edge Cases and Stress Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       const mockSpec = {
@@ -312,6 +316,7 @@ describe('VMCPServerDetailPage - Edge Cases and Stress Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       const mockSpec = {
@@ -371,6 +376,7 @@ describe('VMCPServerDetailPage - Edge Cases and Stress Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       const mockSpec = {
@@ -424,6 +430,7 @@ describe('VMCPServerDetailPage - Edge Cases and Stress Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       const mockSpec = {
@@ -516,6 +523,7 @@ describe('VMCPServerDetailPage - Edge Cases and Stress Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       const mockSpec = {
@@ -555,6 +563,7 @@ describe('VMCPServerDetailPage - Edge Cases and Stress Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       const mockSpec = {
@@ -597,6 +606,7 @@ describe('VMCPServerDetailPage - Edge Cases and Stress Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       const mockSpec = {
@@ -645,6 +655,7 @@ describe('VMCPServerDetailPage - Edge Cases and Stress Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       const mockSpec = {
@@ -687,6 +698,7 @@ describe('VMCPServerDetailPage - Edge Cases and Stress Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       const mockSpec = {

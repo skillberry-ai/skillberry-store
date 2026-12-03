@@ -70,10 +70,9 @@ export function useMCPClient(serverPort: number | undefined, serverName: string)
           version: '1.0.0',
         },
         {
-          capabilities: {
-            tools: {},
-            prompts: {},
-          },
+          // tools/prompts are *server* capabilities; a client that only
+          // lists and calls them has none of its own to declare.
+          capabilities: {},
         }
       );
       console.log('[MCP Client] MCP client created successfully');

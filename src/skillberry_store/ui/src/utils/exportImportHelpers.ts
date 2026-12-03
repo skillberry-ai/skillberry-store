@@ -3,7 +3,6 @@
 
 import { toolsApi, skillsApi, snippetsApi, vmcpApi, vnfsApi } from '@/services/api';
 import type { Tool, Skill, Snippet, VMCPServer, VNFSServer } from '@/types';
-import JSZip from 'jszip';
 
 export interface ImportResult {
   importedCount: number;

@@ -1,9 +1,8 @@
-import { expect, afterEach } from 'vitest';
+import { afterEach, vi } from 'vitest';
 import { cleanup } from '@testing-library/react';
-import * as matchers from '@testing-library/jest-dom/matchers';
-
-// Extend Vitest's expect with jest-dom matchers
-expect.extend(matchers);
+// Registers the jest-dom matchers on Vitest's expect *and* declares their
+// types, which the bare `@testing-library/jest-dom/matchers` import did not.
+import '@testing-library/jest-dom/vitest';
 
 // Cleanup after each test
 afterEach(() => {

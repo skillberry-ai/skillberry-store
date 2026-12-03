@@ -300,9 +300,6 @@ describe('openApiGenerator - Error Handling and Edge Cases', () => {
 
   describe('downloadOpenAPISpec - Error Scenarios', () => {
     let mockLink: HTMLAnchorElement;
-    let createElementSpy: any;
-    let appendChildSpy: any;
-    let removeChildSpy: any;
 
     beforeEach(() => {
       mockLink = {
@@ -311,15 +308,9 @@ describe('openApiGenerator - Error Handling and Edge Cases', () => {
         click: vi.fn(),
       } as any;
 
-      createElementSpy = vi
-        .spyOn(document, 'createElement')
-        .mockReturnValue(mockLink);
-      appendChildSpy = vi
-        .spyOn(document.body, 'appendChild')
-        .mockReturnValue(mockLink);
-      removeChildSpy = vi
-        .spyOn(document.body, 'removeChild')
-        .mockReturnValue(mockLink);
+      vi.spyOn(document, 'createElement').mockReturnValue(mockLink);
+      vi.spyOn(document.body, 'appendChild').mockReturnValue(mockLink);
+      vi.spyOn(document.body, 'removeChild').mockReturnValue(mockLink);
     });
 
     afterEach(() => {

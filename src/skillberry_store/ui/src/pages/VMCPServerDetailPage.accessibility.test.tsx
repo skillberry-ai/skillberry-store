@@ -132,6 +132,7 @@ describe('VMCPServerDetailPage - Accessibility Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       renderComponent();
@@ -155,6 +156,7 @@ describe('VMCPServerDetailPage - Accessibility Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       renderComponent();
@@ -177,6 +179,7 @@ describe('VMCPServerDetailPage - Accessibility Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       renderComponent();
@@ -205,6 +208,7 @@ describe('VMCPServerDetailPage - Accessibility Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       renderComponent();
@@ -234,6 +238,7 @@ describe('VMCPServerDetailPage - Accessibility Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       const mockSpec = {
@@ -277,6 +282,7 @@ describe('VMCPServerDetailPage - Accessibility Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       const mockSpec = {
@@ -319,6 +325,7 @@ describe('VMCPServerDetailPage - Accessibility Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       renderComponent();
@@ -353,6 +360,7 @@ describe('VMCPServerDetailPage - Accessibility Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       const mockSpec = {
@@ -391,6 +399,7 @@ describe('VMCPServerDetailPage - Accessibility Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       renderComponent();
@@ -423,6 +432,7 @@ describe('VMCPServerDetailPage - Accessibility Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       await waitFor(() => {
@@ -442,6 +452,7 @@ describe('VMCPServerDetailPage - Accessibility Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       rerender(
@@ -468,6 +479,7 @@ describe('VMCPServerDetailPage - Accessibility Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       renderComponent();
@@ -493,6 +505,7 @@ describe('VMCPServerDetailPage - Accessibility Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       renderComponent();
@@ -518,6 +531,7 @@ describe('VMCPServerDetailPage - Accessibility Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       renderComponent();
