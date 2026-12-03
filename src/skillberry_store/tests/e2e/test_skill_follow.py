@@ -682,3 +682,72 @@ async def test_apply_update_of_an_unknown_vmcp_server_is_404(run_sbs):
     async with httpx.AsyncClient(timeout=TIMEOUT) as client:
         response = await client.post(f"{BASE_URL}/vmcp_servers/no-such-server/apply-update")
         assert response.status_code == 404
+
+
+# ── Stage 6: MCP list-changed notifications (§11.7.4) ─────────────────
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("policy", ["auto", "notify"])
+async def test_a_connected_mcp_client_is_notified(run_sbs, policy):
+    """Under auto: notifications/tools/list_changed after a new version.
+    Under notify: a notifications/message naming the pending version."""
+    from mcp import ClientSession
+    from mcp.client.sse import sse_client
+
+    name = _unique("vmcp_notify_skill")
+    tool_a, tool_b = _unique("tool_a"), _unique("tool_b")
+    received = []
+
+    async def message_handler(message):
+        root = getattr(message, "root", None)
+        method = getattr(root, "method", None)
+        if method:
+            received.append((method, getattr(root, "params", None)))
+
+    async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+        a_uuid = await _create_tool(client, tool_a)
+        b_uuid = await _create_tool(client, tool_b)
+        await _skill_with_tools(client, name, [a_uuid])
+        response = await _create_server(
+            client,
+            "vmcp",
+            name=_unique("vmcp_notified"),
+            skill_uuid_or_name=name,
+            update_policy=policy,
+        )
+        assert response.status_code == 200, response.text
+        created = response.json()
+        url = f"http://127.0.0.1:{created['port']}/sse"
+        try:
+            await _wait_for_mcp(url)
+            async with asyncio.timeout(60):
+                async with sse_client(url) as (read, write):
+                    async with ClientSession(
+                        read, write, message_handler=message_handler
+                    ) as session:
+                        init = await session.initialize()
+                        assert init.capabilities.tools.listChanged is True
+                        await session.list_tools()  # the server now tracks us
+                        v2 = await _skill_with_tools(client, name, [a_uuid, b_uuid])
+                        expected = (
+                            "notifications/tools/list_changed"
+                            if policy == "auto"
+                            else "notifications/message"
+                        )
+
+                        async def notified():
+                            methods = [m for m, _ in received]
+                            assert expected in methods, methods
+                            return [p for m, p in received if m == expected]
+
+                        params = await _eventually(notified)
+                        if policy == "notify":
+                            assert v2 in str(params[0].data)
+                            assert params[0].level == "info"
+                        else:
+                            assert "notifications/prompts/list_changed" in [
+                                m for m, _ in received
+                            ]
+        finally:
+            await _delete_server(client, "vmcp", created["uuid"])

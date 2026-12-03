@@ -333,6 +333,14 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   manifests are held back but tool code is not: an in-place module edit runs at
   once, because execution reads the module when the tool is called.
 
+  **Connected MCP clients are told.** After a swap, every session that has listed
+  or called anything gets `notifications/tools/list_changed` and
+  `notifications/prompts/list_changed`, and vMCP servers now advertise
+  `listChanged: true` for tools and prompts. Under `notify`, a pending change sends
+  a `notifications/message` (level `info`) naming the pending version. This is best
+  effort: a client that ignores these sees the change on its next list call or
+  reconnect.
+
   **NFS servers refresh mounted clients in place**, without restarting the server:
   every existing mount is updated and new mounts see the current version. A client
   holding a handle to a file that was removed gets a stale-handle error, never a

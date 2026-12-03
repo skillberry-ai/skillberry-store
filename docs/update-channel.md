@@ -1587,7 +1587,7 @@ stage 4 implements `notify`. Since stage 1 has no refresh, that only matters aft
   - The vMCP target digest is gathered with `compute_surface_digest(tools, snippets)` on the
     running server, the same gathering path as at startup.
 
-#### Stage 6: MCP list-changed notifications
+#### Stage 6: MCP list-changed notifications — done ("Notify connected MCP clients when a followed skill changes")
 
 *Implements §11.7.4.*
 
@@ -1600,6 +1600,18 @@ stage 4 implements `notify`. Since stage 1 has no refresh, that only matters aft
 - **e2e:** an MCP client with a `message_handler` receives `notifications/tools/list_changed` within
   a deadline after a new version is created, and a `notifications/message` under `notify`.
 - **Commit:** "Notify connected MCP clients when a followed skill changes".
+- **Implementation notes:**
+  - Sessions are tracked by wrapping FastMCP's handlers for `ListToolsRequest`,
+    `ListPromptsRequest`, `CallToolRequest` and `GetPromptRequest` in the low-level server's
+    `request_handlers`, which run with the request context set. A session that has only
+    initialized is not tracked; it sees a change on its first list call.
+  - **Added beyond the design:** vMCP servers advertise `listChanged: true` for tools and prompts
+    (FastMCP's SSE handshake otherwise declares `false`), by wrapping
+    `create_initialization_options` in a third isolated helper. A server that sends list-changed
+    notifications should declare it, or clients that honour capabilities ignore them.
+  - Notifications are scheduled with `asyncio.run_coroutine_threadsafe` on the server's loop and
+    not awaited; a session that raises is skipped and dropped from the set. If the helpers find
+    FastMCP's internals missing, notifications are disabled with a warning, and swaps still work.
 
 #### Stage 7: GUI
 

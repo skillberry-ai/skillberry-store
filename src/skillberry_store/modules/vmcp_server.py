@@ -1,9 +1,11 @@
+import asyncio
 import hashlib
 import json
 import logging
 import os
 import socket
 import time
+import weakref
 from dataclasses import dataclass
 
 from prometheus_client import Counter, Histogram
@@ -184,6 +186,75 @@ def fastmcp_replace_prompts(mcp: Any, prompts: List[Any]) -> None:
 
 # How long replace_surface waits for the swap on the server's loop.
 SURFACE_SWAP_TIMEOUT_SECONDS = 30
+
+# The MCP request types whose handlers record the calling session, so that a
+# swap can tell every connected client that the lists changed (§11.7.4).
+_TRACKED_REQUESTS = (
+    "ListToolsRequest",
+    "ListPromptsRequest",
+    "CallToolRequest",
+    "GetPromptRequest",
+)
+
+
+def fastmcp_track_sessions(mcp: Any, track: Callable[[Any], None]) -> None:
+    """Wrap FastMCP's list and call handlers to report the calling session.
+
+    The low-level server sets the request context before it calls a request
+    handler, so ``request_context.session`` is the session that asked. Sessions
+    that have only initialized are not tracked: they see the change on their
+    first list call.
+    """
+    from mcp import types
+
+    server = getattr(mcp, "_mcp_server", None)
+    handlers = getattr(server, "request_handlers", None)
+    if not isinstance(handlers, dict):
+        raise FastMCPInternalsError(
+            "FastMCP._mcp_server.request_handlers is not usable"
+        )
+    for name in _TRACKED_REQUESTS:
+        request_type = getattr(types, name, None)
+        original = handlers.get(request_type) if request_type is not None else None
+        if original is None:
+            continue
+
+        async def wrapped(req, _original=original):
+            try:
+                track(server.request_context.session)
+            except LookupError:
+                pass  # no request context: nothing to track
+            return await _original(req)
+
+        handlers[request_type] = wrapped
+
+
+def fastmcp_advertise_list_changed(mcp: Any) -> None:
+    """Advertise ``listChanged`` for tools and prompts at initialization.
+
+    FastMCP creates its initialization options with default notification
+    options, which declare ``listChanged: false``. A server that sends
+    list-changed notifications should say so, so clients that honour the
+    capability listen for them.
+    """
+    from mcp.server.lowlevel.server import NotificationOptions
+
+    server = getattr(mcp, "_mcp_server", None)
+    create = getattr(server, "create_initialization_options", None)
+    if not callable(create):
+        raise FastMCPInternalsError(
+            "FastMCP._mcp_server.create_initialization_options is missing"
+        )
+
+    def create_with_list_changed(
+        notification_options=None, experimental_capabilities=None
+    ):
+        options = notification_options or NotificationOptions()
+        options.tools_changed = True
+        options.prompts_changed = True
+        return create(options, experimental_capabilities)
+
+    server.create_initialization_options = create_with_list_changed
 
 
 class ToolSource(Protocol):
@@ -416,6 +487,7 @@ class VirtualMcpServer:
 
         self._register_tools()
         self._register_prompts()
+        self._enable_list_changed_notifications()
         self._start_server()
         logging.info(
             f"VirtualMcpServer '{name}' created and started on port {self.port} with {len(self.tool_uuids)} tools and {len(self.snippet_uuids)} prompts"
@@ -545,6 +617,84 @@ class VirtualMcpServer:
         """:func:`surface_digest` of what these UUIDs (default: this server) serve."""
         return surface_digest(*self.gather_surface(tool_uuids, snippet_uuids))
 
+    # ------------------------------------------------------------------
+    # MCP notifications (docs/update-channel.md §11.7.4) — best effort
+    # ------------------------------------------------------------------
+
+    def _enable_list_changed_notifications(self) -> None:
+        """Track connected sessions and advertise list-changed support."""
+        self._sessions: "weakref.WeakSet" = weakref.WeakSet()
+        try:
+            fastmcp_track_sessions(self.mcp, self._track_session)
+            fastmcp_advertise_list_changed(self.mcp)
+        except FastMCPInternalsError as exc:
+            # Notifications are best effort: clients still see a swap on their
+            # next list call or reconnect.
+            logger.warning(
+                f"List-changed notifications disabled for '{self.name}': {exc}"
+            )
+
+    def _track_session(self, session: Any) -> None:
+        sessions = getattr(self, "_sessions", None)
+        if sessions is not None and session is not None:
+            sessions.add(session)
+
+    def tracked_sessions(self) -> List[Any]:
+        """The sessions that have made a request and are still referenced."""
+        return list(getattr(self, "_sessions", ()))
+
+    def _broadcast(self, make_coroutine: Callable[[Any], Any], what: str) -> None:
+        """Schedule ``make_coroutine(session)`` for every tracked session on the
+        server's loop. Fire and forget: a session that has disconnected or
+        raises is skipped (and forgotten)."""
+        sessions = self.tracked_sessions()
+        loop = getattr(self, "_loop", None)
+        if not sessions or loop is None or not loop.is_running():
+            return
+
+        async def _send_all() -> None:
+            for session in sessions:
+                try:
+                    await make_coroutine(session)
+                except Exception as exc:
+                    logger.debug(
+                        f"Skipping a session for {what} on '{self.name}': {exc}"
+                    )
+                    try:
+                        self._sessions.discard(session)
+                    except Exception:
+                        pass
+
+        try:
+            asyncio.run_coroutine_threadsafe(_send_all(), loop)
+        except RuntimeError as exc:  # the loop closed meanwhile
+            logger.debug(f"Could not schedule {what} on '{self.name}': {exc}")
+
+    def notify_list_changed(self) -> None:
+        """Tell connected clients that the tool and prompt lists changed."""
+
+        async def send(session) -> None:
+            await session.send_tool_list_changed()
+            await session.send_prompt_list_changed()
+
+        self._broadcast(send, "list-changed notifications")
+
+    def notify_pending(
+        self, pending_uuid: Optional[str], digest: Optional[str]
+    ) -> None:
+        """Tell connected clients that an update is waiting (``notify`` policy)."""
+        message = (
+            f"A newer version of this server's skill is available ({pending_uuid}, "
+            f"{digest}); it is applied when someone calls apply-update."
+        )
+
+        async def send(session) -> None:
+            await session.send_log_message(
+                level="info", data=message, logger="skillberry-store"
+            )
+
+        self._broadcast(send, "a pending-update message")
+
     def replace_surface(self, tool_uuids: List[str], snippet_uuids: List[str]) -> None:
         """Serve these tools and prompts from now on, in place (§11.7.1).
 
@@ -601,6 +751,7 @@ class VirtualMcpServer:
             f"VirtualMcpServer '{self.name}' now serves {len(manifests)} tool(s) "
             f"and {len(prompts) if self.mcp is not None else len(snippets)} prompt(s)"
         )
+        self.notify_list_changed()
 
     def tool_names(self) -> List[str]:
         """Names of the tools this server serves, as registered."""

@@ -869,6 +869,9 @@ class VmcpService:
                     record["pending_digest"] = digest
                     self.handler.write_dict(uuid, record)
                     result = "pending"
+                    notify_pending = getattr(runtime, "notify_pending", None)
+                    if callable(notify_pending):
+                        notify_pending(target, digest)  # §11.7.4, best effort
                     logger.info(
                         f"VMCP server '{record.get('name')}' has an update pending: "
                         f"{target} ({digest}); apply it with apply-update"
