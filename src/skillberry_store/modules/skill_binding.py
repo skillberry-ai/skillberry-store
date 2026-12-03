@@ -207,3 +207,75 @@ def carry_over_state(existing: Dict[str, Any], data: Dict[str, Any]) -> None:
     for key in STATE_FIELDS:
         if key in existing and key not in data:
             data[key] = existing[key]
+
+
+def update_policy(record: Dict[str, Any]) -> str:
+    """The record's update policy as a plain string (``auto`` by default)."""
+    value = record.get("update_policy")
+    value = getattr(value, "value", value)
+    return value or "auto"
+
+
+def restart_served_uuid(record: Dict[str, Any], skills_handler) -> Optional[str]:
+    """The skill version a (re)started server should build from (§11.5).
+
+    - Under ``auto``, or when the record has no ``served_uuid``: the target.
+    - Under ``notify``: the version already served, if it still exists, so a
+      restart never applies a pending change silently (R7). The caller then
+      records any difference from the target as pending.
+    - A reference that resolves to nothing serves nothing, whatever the policy
+      (R4); a served version that no longer exists moves on at once.
+    """
+    target = resolve_binding(record, skills_handler)
+    if target is None:
+        return None
+    if update_policy(record) == "notify":
+        served = record.get("served_uuid")
+        if served and skills_handler.object_exists(served):
+            return served
+    return target
+
+
+def record_restart_state(
+    record: Dict[str, Any],
+    built_uuid: Optional[str],
+    built_digest: Optional[str],
+    target: Optional[str],
+    target_digest: Optional[str],
+    now: str,
+) -> bool:
+    """Write the state of a (re)started server: what it serves, what is pending.
+
+    ``built_*`` is what the server now serves, ``target*`` what its reference
+    resolves to now. They differ only under ``notify``, where the difference is
+    recorded as pending rather than applied.
+
+    Logs the in-place-edit limitation (L2): if the served version was edited
+    in place while the server was down, its old bytes no longer exist, so the
+    server serves the current ones and ``served_digest`` moves.
+
+    Returns:
+        ``True`` if anything in ``record`` changed.
+    """
+    previous_uuid = record.get("served_uuid")
+    previous_digest = record.get("served_digest")
+    before = {k: record.get(k) for k in (*STATE_FIELDS, "skill_uuid")}
+    if (
+        update_policy(record) == "notify"
+        and built_uuid is not None
+        and built_uuid == previous_uuid
+        and previous_digest
+        and built_digest != previous_digest
+    ):
+        logger.warning(
+            f"Skill version {built_uuid} served by '{record.get('name')}' was "
+            "edited in place while it was not running; its previous content no "
+            "longer exists, so the current content is served "
+            "(docs/update-channel.md §11.11 L2)"
+        )
+    record_served_state(record, built_uuid, built_digest, now)
+    if (target, target_digest) != (built_uuid, built_digest):
+        record["pending_uuid"] = target
+        record["pending_digest"] = target_digest
+    after = {k: record.get(k) for k in (*STATE_FIELDS, "skill_uuid")}
+    return before != after

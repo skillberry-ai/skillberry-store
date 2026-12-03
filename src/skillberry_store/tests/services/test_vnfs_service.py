@@ -540,3 +540,191 @@ def test_follow_targets_and_all_server_uuids(live_env):
     assert sorted(svc.all_server_uuids()) == sorted([f, p])
     # A pinned reference is a UUID, so it never matches a name.
     assert svc.follow_targets({v1}, set()) == []
+
+
+# ── notify policy and apply-update (docs/update-channel.md §11.5, stage 4) ──
+
+
+def _notify_follower(svc, handlers):
+    v1 = _version(handlers, "pdf", "One")
+    uuid = svc.create(
+        {"name": "f", "skill_uuid_or_name": "pdf", "update_policy": "notify"}
+    )["uuid"]
+    return v1, uuid
+
+
+def test_a_change_under_notify_sets_pending_without_swapping(live_env):
+    svc, handlers, skill_md = live_env
+    v1, uuid = _notify_follower(svc, handlers)
+    runtime = svc.server_manager.get_server_by_uuid(uuid)
+    path = runtime.served_path
+    v2 = _version(handlers, "pdf", "Two")
+    assert svc.reconcile(uuid) == "pending"
+    stored = handlers["vnfs"].read_dict(uuid)
+    assert stored["served_uuid"] == v1
+    assert stored["pending_uuid"] == v2
+    assert stored["pending_digest"] and stored["pending_digest"] != stored["served_digest"]
+    assert runtime.served_path == path
+    assert "One" in skill_md(uuid)
+    # The same pending change is not recorded twice.
+    assert svc.reconcile(uuid) == "noop"
+
+
+def test_apply_update_swaps_and_clears_pending(live_env):
+    svc, handlers, skill_md = live_env
+    v1, uuid = _notify_follower(svc, handlers)
+    v2 = _version(handlers, "pdf", "Two")
+    svc.reconcile(uuid)
+    result = svc.apply_update(uuid)
+    stored = handlers["vnfs"].read_dict(uuid)
+    assert result == {
+        "applied": True,
+        "served_uuid": v2,
+        "served_digest": stored["served_digest"],
+        "follow_status": "ok",
+    }
+    assert stored["pending_uuid"] is None and stored["pending_digest"] is None
+    assert "Two" in skill_md(uuid)
+
+
+def test_apply_update_applies_the_current_target_even_if_newer_than_pending(live_env):
+    svc, handlers, skill_md = live_env
+    v1, uuid = _notify_follower(svc, handlers)
+    _version(handlers, "pdf", "Two")
+    svc.reconcile(uuid)
+    v3 = _version(handlers, "pdf", "Three")  # no reconcile ran for it yet
+    assert svc.apply_update("f")["served_uuid"] == v3
+    assert "Three" in skill_md(uuid)
+
+
+def test_apply_update_with_nothing_pending_returns_applied_false(live_env):
+    svc, handlers, _ = live_env
+    v1, uuid = _notify_follower(svc, handlers)
+    result = svc.apply_update(uuid)
+    assert result["applied"] is False
+    assert result["served_uuid"] == v1
+    assert result["follow_status"] == "ok"
+
+
+def test_apply_update_of_an_unknown_server_is_a_key_error(live_env):
+    svc, _, _ = live_env
+    with pytest.raises(KeyError):
+        svc.apply_update(str(_uuidlib.uuid4()))
+
+
+def test_removal_of_the_served_version_overrides_notify(live_env):
+    """R4: notify never keeps content exposed after the store deleted it."""
+    svc, handlers, skill_md = live_env
+    v1 = _version(handlers, "pdf", "One")
+    v2 = _version(handlers, "pdf", "Two")
+    uuid = svc.create(
+        {"name": "f", "skill_uuid_or_name": "pdf", "update_policy": "notify"}
+    )["uuid"]
+    handlers["skill"].update_cache(v2, new_name=None, old_name="pdf", old_parent=v1)
+    handlers["skill"].delete_object(v2)
+    assert svc.reconcile(uuid) == "applied"
+    stored = handlers["vnfs"].read_dict(uuid)
+    assert stored["served_uuid"] == v1
+    assert stored["pending_uuid"] is None
+    assert "One" in skill_md(uuid)
+
+
+def test_a_deleted_name_overrides_notify(live_env):
+    svc, handlers, _ = live_env
+    v1, uuid = _notify_follower(svc, handlers)
+    handlers["skill"].update_cache(v1, new_name=None, old_name="pdf", old_parent=None)
+    handlers["skill"].delete_object(v1)
+    assert svc.reconcile(uuid) == "not_found"
+    assert handlers["vnfs"].read_dict(uuid)["follow_status"] == "skill_not_found"
+
+
+def test_an_in_place_edit_of_a_pinned_version_under_notify_is_pending(live_env):
+    """R3: the policy covers in-place changes too."""
+    svc, handlers, skill_md = live_env
+    v1 = _version(handlers, "pdf", "One")
+    uuid = svc.create(
+        {"name": "p", "skill_uuid_or_name": v1, "update_policy": "notify"}
+    )["uuid"]
+    record = dict(handlers["skill"].read_dict(v1))
+    handlers["skill"].write_dict(v1, {**record, "description": "One, edited"})
+    assert svc.reconcile(uuid) == "pending"
+    stored = handlers["vnfs"].read_dict(uuid)
+    assert stored["pending_uuid"] == stored["served_uuid"] == v1
+    assert "One, edited" not in skill_md(uuid)
+    assert svc.apply_update(uuid)["applied"] is True
+    assert "One, edited" in skill_md(uuid)
+
+
+def test_restart_under_notify_serves_the_served_uuid_not_the_target(live_env, monkeypatch):
+    from skillberry_store.modules.vnfs_server_manager import VirtualNfsServerManager
+
+    svc, handlers, _ = live_env
+    v1, uuid = _notify_follower(svc, handlers)
+    v2 = _version(handlers, "pdf", "Two")
+    svc.server_manager.cleanup_all_servers()
+    # A store restart: a new manager loads the record from disk.
+    manager = VirtualNfsServerManager()
+    try:
+        runtime = manager.get_server_by_uuid(uuid)
+        assert runtime.served_uuid == v1
+        stored = handlers["vnfs"].read_dict(uuid)
+        assert stored["served_uuid"] == v1
+        assert stored["pending_uuid"] == v2
+    finally:
+        manager.cleanup_all_servers()
+
+
+def test_start_under_notify_serves_the_served_uuid_not_the_target(live_env):
+    svc, handlers, skill_md = live_env
+    v1, uuid = _notify_follower(svc, handlers)
+    v2 = _version(handlers, "pdf", "Two")
+    svc.server_manager.remove_server("f", uuid)
+    svc.start(uuid)
+    stored = handlers["vnfs"].read_dict(uuid)
+    assert stored["served_uuid"] == v1 and stored["pending_uuid"] == v2
+    assert "One" in skill_md(uuid)
+
+
+def test_a_put_that_only_changes_the_description_keeps_the_change_pending(live_env):
+    svc, handlers, skill_md = live_env
+    v1, uuid = _notify_follower(svc, handlers)
+    v2 = _version(handlers, "pdf", "Two")
+    svc.reconcile(uuid)
+    svc.update(uuid, {"description": "edited"})
+    stored = handlers["vnfs"].read_dict(uuid)
+    assert stored["served_uuid"] == v1
+    assert stored["pending_uuid"] == v2
+    assert stored["update_policy"] == "notify"
+    assert "One" in skill_md(uuid)
+
+
+def test_a_put_that_changes_the_reference_applies_it_at_once(live_env):
+    svc, handlers, skill_md = live_env
+    v1, uuid = _notify_follower(svc, handlers)
+    _version(handlers, "pdf", "Two")
+    svc.reconcile(uuid)
+    other = _version(handlers, "docx", "Other skill")
+    svc.update(uuid, {"skill_uuid_or_name": "docx"})
+    stored = handlers["vnfs"].read_dict(uuid)
+    assert stored["served_uuid"] == other
+    assert stored["pending_uuid"] is None
+
+
+def test_restart_after_an_in_place_edit_under_notify_warns(live_env, caplog):
+    """L2: the old bytes no longer exist, so the current ones are served."""
+    svc, handlers, skill_md = live_env
+    v1 = _version(handlers, "pdf", "One")
+    uuid = svc.create(
+        {"name": "p", "skill_uuid_or_name": v1, "update_policy": "notify"}
+    )["uuid"]
+    old_digest = handlers["vnfs"].read_dict(uuid)["served_digest"]
+    record = dict(handlers["skill"].read_dict(v1))
+    handlers["skill"].write_dict(v1, {**record, "description": "One, edited"})
+    svc.server_manager.remove_server("p", uuid)
+    caplog.set_level("WARNING")
+    svc.start(uuid)
+    stored = handlers["vnfs"].read_dict(uuid)
+    assert stored["served_digest"] != old_digest
+    assert stored["pending_uuid"] is None
+    assert "edited in place while it was not running" in caplog.text
+    assert "One, edited" in skill_md(uuid)

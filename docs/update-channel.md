@@ -1516,7 +1516,7 @@ stage 4 implements `notify`. Since stage 1 has no refresh, that only matters aft
   - An extra unit test starts the real backend and swaps while its loop is serving, because the
     e2e test has no mount and so never exercises that path.
 
-#### Stage 4: `notify` policy and apply-update (vNFS)
+#### Stage 4: `notify` policy and apply-update (vNFS) — done ("Add the notify update policy and apply-update for vNFS servers")
 
 *Implements the `notify` branch of §11.5, the restart rules, and the vNFS half of §11.8.*
 
@@ -1537,6 +1537,18 @@ stage 4 implements `notify`. Since stage 1 has no refresh, that only matters aft
 - **e2e:** create a `notify` follower and create a new version. The old `SKILL.md` is still served
   and `pending_uuid` is set. `apply-update` serves the new one and clears pending.
 - **Commit:** "Add the notify update policy and apply-update for vNFS servers".
+- **Implementation notes:**
+  - The restart rule is shared by `load_servers`, `start` and an `update` that keeps the reference:
+    `restart_served_uuid` picks what to build (under `notify`, the served version if it still
+    exists; a reference that resolves to nothing builds nothing), and `record_restart_state`
+    records it and, when the target differs, the pending change. The target's digest is built
+    only when the target differs, so `auto` still costs one build. Both live in
+    `modules/skill_binding.py`, for vMCP to reuse in stage 5.
+  - The second identical pending change is a `noop`, not another `pending`.
+  - `apply-update` on a server whose runtime is not running returns `applied: false`; `start`
+    follows the restart rule.
+  - The route test (`tests/fast_api/test_apply_update_api.py`) also checks a real `SBS()` in
+    standalone mode behind the PEP: 401 anonymous, 403 for a reader, 404 for an admin.
 
 #### Stage 5: vMCP follow, swap and notify
 

@@ -338,6 +338,41 @@ def register_vnfs_api(
                 status_code=500, detail=f"Error starting vNFS server: {exc}"
             )
 
+    @requires("vnfs_servers", "update")
+    @app.post(
+        "/vnfs_servers/{uuid_or_name}/apply-update",
+        tags=[tags],
+        openapi_extra={"x-cli-name": "apply-vnfs-server-update", "x-mcp-tool": True},
+    )
+    def apply_vnfs_server_update(uuid_or_name: str):
+        """Apply the latest version of the server's skill now.
+
+        For a server with ``update_policy=notify``, a detected change waits as
+        pending (``pending_uuid``) until this is called. It applies what the
+        skill reference resolves to now, which may be newer than the recorded
+        pending change, and works under ``auto`` too. See
+        docs/update-channel.md §11.8.
+
+        Args:
+            uuid_or_name: The UUID or name of the virtual NFS server.
+
+        Returns:
+            dict: ``applied`` (false when nothing needed applying, or the server
+            is not running), ``served_uuid``, ``served_digest`` and
+            ``follow_status``.
+
+        Raises:
+            HTTPException: 404 if server not found, 500 for other errors.
+        """
+        try:
+            return service.apply_update(uuid_or_name)
+        except KeyError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+        except Exception as exc:
+            raise HTTPException(
+                status_code=500, detail=f"Error applying vNFS server update: {exc}"
+            )
+
     @requires("vnfs_servers", "search")
     @app.get(
         "/search/vnfs_servers",

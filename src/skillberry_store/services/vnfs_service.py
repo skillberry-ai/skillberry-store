@@ -15,9 +15,12 @@ from skillberry_store.modules.skill_binding import (
     merge_skill_reference,
     migrate_legacy_record,
     pinned_skill_uuid,
+    record_restart_state,
     record_served_state,
     resolve_binding,
+    restart_served_uuid,
     skill_reference,
+    update_policy,
 )
 from skillberry_store.schemas.skill_binding import DEFAULT_UPDATE_POLICY
 from skillberry_store.utils.utils import generate_or_validate_uuid
@@ -229,6 +232,33 @@ class VnfsService:
         if served_uuid is None and must_exist:
             raise KeyError(f"Skill '{ref}' not found")
         return served_uuid
+
+    def _restart_served_uuid(self, record: Dict[str, Any]) -> Optional[str]:
+        """The version a restarted server builds from (§11.5 restart rule)."""
+        if not skill_reference(record):
+            return None
+        return restart_served_uuid(record, _skills_handler())
+
+    def _record_restart(
+        self, record: Dict[str, Any], served_uuid: Optional[str], server: Any, now: str
+    ) -> bool:
+        """Record what a (re)started ``server`` serves and what is pending.
+
+        Under ``notify`` the target may differ from what was built; its digest
+        is computed only then, so ``auto`` pays for one build, as before.
+        """
+        target = (
+            resolve_binding(record, _skills_handler())
+            if skill_reference(record)
+            else None
+        )
+        if target == served_uuid:
+            target_digest = server.served_digest
+        else:
+            _, target_digest, _ = self.server_manager.build_version(target)
+        return record_restart_state(
+            record, served_uuid, server.served_digest, target, target_digest, now
+        )
 
     @staticmethod
     def _register_dependent(record: Dict[str, Any]) -> None:
@@ -521,10 +551,16 @@ class VnfsService:
                     or DEFAULT_UPDATE_POLICY
                 )
                 reference_changed = skill_reference(data) != skill_reference(existing)
-                served_uuid = self._resolve_served_uuid(
-                    data, must_exist=reference_changed
-                )
                 carry_over_state(existing, data)
+                if reference_changed:
+                    # A new reference is an explicit choice by the caller: it is
+                    # applied at once, whatever the policy (§11.5).
+                    served_uuid = self._resolve_served_uuid(data, must_exist=True)
+                else:
+                    # Otherwise an update is a restart: under notify it keeps
+                    # serving the current version, and a pending change stays
+                    # pending.
+                    served_uuid = self._restart_served_uuid(data)
                 now = datetime.now(timezone.utc).isoformat()
                 data["modified_at"] = now
                 if not data.get("uuid"):
@@ -546,7 +582,7 @@ class VnfsService:
                     logger.warning(f"Could not stop old runtime server: {e}")
                 server = self.server_manager.add_server(_to_ns(data, served_uuid))
                 data["port"] = server.port
-                record_served_state(data, served_uuid, server.served_digest, now)
+                self._record_restart(data, served_uuid, server, now)
                 from skillberry_store.services.registry import get_service
                 get_service("skill").remove_dependent("vnfs", uuid)
                 self.handler.write_dict(data["uuid"] or "", data)
@@ -604,17 +640,13 @@ class VnfsService:
                 except Exception:
                     pass
                 migrated = migrate_legacy_record(vnfs_data)
-                # The restart rule (§11.5): a reference that no longer resolves
-                # serves nothing and reports skill_not_found (R4).
-                served_uuid = self._resolve_served_uuid(vnfs_data, must_exist=False)
+                # The restart rule (§11.5): under notify, keep serving the
+                # current version; a reference that no longer resolves serves
+                # nothing and reports skill_not_found (R4).
+                served_uuid = self._restart_served_uuid(vnfs_data)
                 server = self.server_manager.add_server(_to_ns(vnfs_data, served_uuid))
                 now = datetime.now(timezone.utc).isoformat()
-                if (
-                    record_served_state(
-                        vnfs_data, served_uuid, server.served_digest, now
-                    )
-                    or migrated
-                ):
+                if self._record_restart(vnfs_data, served_uuid, server, now) or migrated:
                     self.handler.write_dict(vnfs_uuid, vnfs_data)
                 logger.info(f"vNFS server '{server_name}' started on port {server.port}")
                 return server, False
@@ -645,13 +677,52 @@ class VnfsService:
         the server should serve with the stored ``served_digest`` and does
         nothing when they match, which makes a redundant reconcile cheap.
 
-        A reference that resolves to nothing is R4: the server serves an empty
-        tree and reports ``skill_not_found``, whatever the policy.
+        Under ``auto`` a change is applied at once. Under ``notify`` it is
+        recorded as pending (``pending_uuid`` / ``pending_digest``) and applied
+        only by :meth:`apply_update`, except on a first build and when the
+        version served no longer exists, which move on at once (R4). A reference
+        that resolves to nothing serves an empty tree and reports
+        ``skill_not_found``, whatever the policy.
 
         Returns:
             One of ``applied``, ``pending``, ``noop``, ``not_found``, ``error``.
-            ``pending`` is reserved for the ``notify`` policy (stage 4); until
-            then every server behaves as ``auto``.
+        """
+        return self._reconcile(uuid, force=False)[0]
+
+    def apply_update(self, uuid_or_name: str) -> Dict[str, Any]:
+        """Apply what the server's skill reference resolves to now (§11.8).
+
+        The same steps as :meth:`reconcile` with the policy forced to ``auto``.
+        It applies the current target, which may be newer than the recorded
+        pending change, and its response says what was applied.
+
+        Returns:
+            ``{applied, served_uuid, served_digest, follow_status}``. ``applied``
+            is ``False`` when the server already serves its target, or is not
+            running (start it first).
+
+        Raises:
+            KeyError: If the vNFS server is not found.
+        """
+        uuid = self._resolve_uuid(uuid_or_name)
+        _, applied, record = self._reconcile(uuid, force=True)
+        return {
+            "applied": applied,
+            "served_uuid": record.get("served_uuid"),
+            "served_digest": record.get("served_digest"),
+            "follow_status": record.get("follow_status"),
+        }
+
+    def _reconcile(
+        self, uuid: str, force: bool
+    ) -> Tuple[str, bool, Dict[str, Any]]:
+        """:meth:`reconcile`; ``force`` applies whatever the policy.
+
+        Returns:
+            ``(result, applied, record)``.
+
+        Raises:
+            KeyError: ``force`` and the record does not exist.
         """
         result = "error"
         try:
@@ -659,39 +730,74 @@ class VnfsService:
                 try:
                     record = dict(self.handler.read_dict(uuid))
                 except Exception:
+                    if force:
+                        raise KeyError(f"vNFS server '{uuid}' not found")
                     result = "noop"  # deleted meanwhile
-                    return result
+                    return result, False, {}
                 runtime = self.server_manager.get_server_by_uuid(uuid)
                 if runtime is None or not runtime.running:
                     result = "noop"  # nothing is served, so nothing to refresh
-                    return result
+                    return result, False, record
                 migrated = migrate_legacy_record(record)
                 if not skill_reference(record):
                     result = "noop"
-                    return result
-                target = resolve_binding(record, _skills_handler())
+                    return result, False, record
+                skills = _skills_handler()
+                target = resolve_binding(record, skills)
                 files, digest, skill_name = self.server_manager.build_version(target)
                 now = datetime.now(timezone.utc).isoformat()
+                served_uuid = record.get("served_uuid")
                 unchanged = (target, digest) == (
-                    record.get("served_uuid"),
+                    served_uuid,
                     record.get("served_digest"),
                 ) and digest == runtime.served_digest
                 if unchanged:
+                    # Clears a pending change the target has caught up with.
                     if record_served_state(record, target, digest, now) or migrated:
                         self.handler.write_dict(uuid, record)
                     result = "noop" if target else "not_found"
-                    return result
-                self.server_manager.apply_version(
-                    runtime, target, files, digest, skill_name, now
+                    return result, False, record
+                served_gone = served_uuid is not None and not skills.object_exists(
+                    served_uuid
                 )
-                record_served_state(record, target, digest, now)
-                self.handler.write_dict(uuid, record)
-                result = "applied" if target else "not_found"
-                logger.info(
-                    f"vNFS server '{record.get('name')}' now serves "
-                    f"{target or 'nothing'} ({digest})"
-                )
-                return result
+                if (
+                    force
+                    or target is None  # R4: nothing to serve, whatever the policy
+                    or update_policy(record) != "notify"
+                    or served_uuid is None  # first build
+                    or served_gone  # R4: the served version was deleted
+                ):
+                    self.server_manager.apply_version(
+                        runtime, target, files, digest, skill_name, now
+                    )
+                    record_served_state(record, target, digest, now)
+                    self.handler.write_dict(uuid, record)
+                    result = "applied" if target else "not_found"
+                    logger.info(
+                        f"vNFS server '{record.get('name')}' now serves "
+                        f"{target or 'nothing'} ({digest})"
+                    )
+                    return result, True, record
+                if (record.get("pending_uuid"), record.get("pending_digest")) != (
+                    target,
+                    digest,
+                ):
+                    record["pending_uuid"] = target
+                    record["pending_digest"] = digest
+                    self.handler.write_dict(uuid, record)
+                    result = "pending"
+                    logger.info(
+                        f"vNFS server '{record.get('name')}' has an update pending: "
+                        f"{target} ({digest}); apply it with apply-update"
+                    )
+                    return result, False, record
+                if migrated:
+                    self.handler.write_dict(uuid, record)
+                result = "noop"
+                return result, False, record
+        except KeyError:
+            result = "noop"
+            raise
         except Exception as exc:
             result = "error"
             logger.error(f"Error reconciling vnfs server '{uuid}': {exc}")

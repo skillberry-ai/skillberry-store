@@ -237,6 +237,9 @@ sbs start-vnfs-server <server-name>
 sbs update-vnfs-server <server-name>
 sbs delete-vnfs-server <server-name>
 
+# Apply a pending update now (for a server created with --update-policy notify)
+sbs apply-vnfs-server-update <server-name>
+
 # Search vNFS servers
 sbs search-vnfs-servers --search-term "data files"
 ```

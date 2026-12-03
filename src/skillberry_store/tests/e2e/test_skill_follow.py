@@ -503,3 +503,64 @@ async def test_an_nfs_follower_moves_to_a_new_version(run_sbs):
             await _eventually(moved)
         finally:
             await _delete_server(client, "vnfs", created["uuid"])
+
+
+# ── Stage 4: the notify policy and apply-update (§11.5, §11.8) ───────
+
+
+@pytest.mark.asyncio
+async def test_a_notify_follower_waits_for_apply_update(run_sbs):
+    name = _unique("notify_skill")
+    async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+        v1 = await _create_skill(client, name, "Version one")
+        response = await _create_server(
+            client,
+            "vnfs",
+            name=_unique("vnfs_notify"),
+            skill_uuid_or_name=name,
+            update_policy="notify",
+        )
+        assert response.status_code == 200, response.text
+        follower = response.json()
+        try:
+            v2 = await _create_skill(client, name, "Version two")
+
+            async def pending():
+                record = await _get_server(client, "vnfs", follower["uuid"])
+                assert record["pending_uuid"] == v2, record["pending_uuid"]
+                return record
+
+            record = await _eventually(pending)
+            assert record["served_uuid"] == v1
+            assert record["update_policy"] == "notify"
+            # The old version is still served.
+            await _serves(client, follower, name, "Version one")()
+
+            response = await client.post(
+                f"{BASE_URL}/vnfs_servers/{follower['uuid']}/apply-update"
+            )
+            assert response.status_code == 200, response.text
+            result = response.json()
+            assert result["applied"] is True
+            assert result["served_uuid"] == v2
+            assert result["follow_status"] == "ok"
+            await _serves(client, follower, name, "Version two")()
+            record = await _get_server(client, "vnfs", follower["uuid"])
+            assert record["pending_uuid"] is None
+            assert record["served_uuid"] == v2
+
+            # Nothing pending now: applied is false.
+            response = await client.post(
+                f"{BASE_URL}/vnfs_servers/{follower['uuid']}/apply-update"
+            )
+            assert response.status_code == 200
+            assert response.json()["applied"] is False
+        finally:
+            await _delete_server(client, "vnfs", follower["uuid"])
+
+
+@pytest.mark.asyncio
+async def test_apply_update_of_an_unknown_vnfs_server_is_404(run_sbs):
+    async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+        response = await client.post(f"{BASE_URL}/vnfs_servers/no-such-server/apply-update")
+        assert response.status_code == 404

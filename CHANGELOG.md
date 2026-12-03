@@ -267,9 +267,9 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the skill.** The new request field `skill_uuid_or_name` takes a reference like
   every other `uuid_or_name` in the store, and its form decides the binding: a
   **name follows** the skill's latest version, a **UUID pins** that exact version.
-  A second new field, `update_policy` (`auto`, the default, or `notify`), is
-  accepted and stored; until automatic refresh ships, a follower moves to a new
-  version when it is restarted or updated, and `notify` behaves like `auto`.
+  A second new field, `update_policy`, says when a change is applied: `auto` (the
+  default) applies it at once; `notify` holds it as pending (see below). An update
+  that omits it keeps the stored policy.
 
   Records and responses gain the served state: `served_uuid`, `served_digest`
   (a content digest of what is served), `served_at`, `follow_status` (`ok`, or
@@ -305,6 +305,20 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   disables it), each server is checked against its skill, at the cost of one export
   build when nothing changed. A Prometheus counter,
   `sts_service_vnfs_reconcile_counter{result}`, counts the checks by outcome.
+
+  **`update_policy=notify` and apply-update.** A `notify` server records a change as
+  pending (`pending_uuid`, `pending_digest`) and keeps serving what it served, also
+  across an update of its other fields and across a restart, until
+  `POST /vnfs_servers/{uuid_or_name}/apply-update` (`sbs apply-vnfs-server-update`)
+  applies what the skill reference resolves to now. It answers
+  `{applied, served_uuid, served_digest, follow_status}`, with `applied: false` when
+  there was nothing to apply; it needs the `update` verb on the server, so no access
+  control configuration changes. Two things are applied at once whatever the
+  policy: deleting the version being served (the server moves to the latest
+  remaining version, or serves nothing), and an update that changes the skill
+  reference. One limitation: if the served version is edited in place while the
+  server is down, its old content no longer exists, so a restart serves the current
+  content and logs a warning.
 
   **NFS servers refresh mounted clients in place**, without restarting the server:
   every existing mount is updated and new mounts see the current version. A client
