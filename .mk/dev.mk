@@ -200,18 +200,13 @@ $(UI_STAMP): $(UI_SOURCES) $(UI_NM_STAMP) $(ACL_CONFIG)
 ui-typecheck: $(UI_NM_STAMP) ## Run TypeScript type checking on the UI (not part of ui-build)
 	@cd $(UI_DIR) && npm run typecheck
 
-# The vitest suite is not part of `make test` (pytest-only, and it must run
-# without a node toolchain) and no CI workflow runs it, which is how several
-# assertions rotted unnoticed. NOTE: the suite currently has pre-existing
-# failures unrelated to the /api normalisation work (VMCPServerDetailPage*,
-# SkillsPage.cascade-delete, AnthropicSkillImporter, openApiGenerator.error), so
-# this is a developer tool, not yet a green gate. The invariant that matters at
-# runtime — no dead "/api" URL prefix ever reaching fetch() — is guarded
-# statically by src/skillberry_store/tests/test_ui_api_prefix.py, which DOES run
-# in `make test`. Pass UI_TEST_ARGS to scope the run:
+# The vitest suite and the type check gate `make test` through
+# ui-checks-optional below. Until they did, no target or CI workflow ran them,
+# which is how several assertions and ~150 type errors rotted unnoticed. Pass
+# UI_TEST_ARGS to scope the run:
 #   make ui-test UI_TEST_ARGS=src/utils/endpoints.test.ts
 UI_TEST_ARGS ?=
-ui-test: $(UI_NM_STAMP) ## Run the UI unit tests (vitest; UI_TEST_ARGS to scope, see note)
+ui-test: $(UI_NM_STAMP) ## Run the UI unit tests (vitest; UI_TEST_ARGS to scope)
 	@cd $(UI_DIR) && npx vitest run $(UI_TEST_ARGS)
 
 # The Playwright GUI suite (ui/e2e) drives the built UI in a real browser. Under
@@ -219,16 +214,39 @@ ui-test: $(UI_NM_STAMP) ## Run the UI unit tests (vitest; UI_TEST_ARGS to scope,
 # suite starts anyway (src/skillberry_store/tests/e2e/test_ui_playwright.py);
 # `ui-e2e` runs it by hand against an already running store, e.g. `make run`.
 #
-# The browser lives in Playwright's own cache, so `ui-e2e-browsers` is a no-op
-# once it is there. On a fresh Linux host chromium also needs system libraries;
-# where there is root (CI) pass PLAYWRIGHT_WITH_DEPS=1 to install those too.
-PLAYWRIGHT_WITH_DEPS ?=
+# Playwright itself is a devDependency of the UI (ui/package.json), and its
+# browser lives in Playwright's own cache, so `ui-e2e-browsers` is a no-op once
+# it is there. On a fresh Linux host chromium also needs system libraries, which
+# PLAYWRIGHT_WITH_DEPS=1 installs as well (needs root or sudo). It defaults on
+# under CI (`CI` set, as GitHub Actions does), so the workflows need no
+# Playwright step of their own: `make test` / `make test-e2e` install it.
+PLAYWRIGHT_WITH_DEPS ?= $(if $(CI),1,)
 .PHONY: ui-e2e ui-e2e-browsers
 ui-e2e-browsers: $(UI_NM_STAMP) ## Install the chromium the Playwright GUI suite runs in
 	@cd $(UI_DIR) && npx playwright install $(if $(filter 1 true yes,$(PLAYWRIGHT_WITH_DEPS)),--with-deps) chromium
 
 ui-e2e: ui-e2e-browsers ## Run the Playwright GUI suite against a running store (PLAYWRIGHT_BASE_URL, default :8000)
 	@cd $(UI_DIR) && PLAYWRIGHT_BASE_URL=$${PLAYWRIGHT_BASE_URL:-http://localhost:8000} npx playwright test --reporter=line
+
+# What the test targets need from the node side (hooked in .mk/process.mk):
+# `make test` type-checks and unit-tests the UI, and both test targets fetch the
+# browser for the GUI suite. Best-effort for the same reason as
+# ui-build-optional below; test_ui_playwright.py then skips locally, but fails
+# under CI, so the GUI suite cannot silently drop out of CI again.
+.PHONY: ui-checks-optional ui-e2e-browsers-optional
+ui-checks-optional: ## Type-check and unit-test the UI if a node toolchain is present (used by `make test`)
+	@if command -v npm >/dev/null 2>&1; then \
+		$(MAKE) ui-typecheck ui-test; \
+	else \
+		echo "NOTE: npm not found - skipping the UI type check and unit tests."; \
+	fi
+
+ui-e2e-browsers-optional: ## Install the GUI suite's browser if a node toolchain is present (used by the test targets)
+	@if command -v npm >/dev/null 2>&1; then \
+		$(MAKE) ui-e2e-browsers; \
+	else \
+		echo "NOTE: npm not found - skipping the Playwright browser install; the GUI e2e suite will skip."; \
+	fi
 
 # `dist` is gitignored and neither `make test` nor `make test-e2e` built it, so
 # `ui_dist.exists()` was always false in CI: the /ui mount, root redirect, SPA
