@@ -7,6 +7,7 @@ from typing import Annotated, List, Optional
 from fastapi import FastAPI, HTTPException, Query, Request
 
 from skillberry_store.access_control.decorator import requires
+from skillberry_store.fast_api.caller_permissions import caller_may_update
 from skillberry_store.modules.lifecycle import LifecycleState
 from skillberry_store.schemas.vnfs_schema import VnfsSchema
 from skillberry_store.services.exceptions import (
@@ -199,7 +200,7 @@ def register_vnfs_api(
         tags=[tags],
         openapi_extra={"x-cli-name": "get-vnfs-server", "x-mcp-tool": True},
     )
-    def get_vnfs_server(uuid_or_name: str):
+    def get_vnfs_server(uuid_or_name: str, request: Request):
         """Get metadata for a specific virtual NFS server by UUID or name.
 
         Retrieves the complete manifest/metadata for a virtual NFS server identified
@@ -215,7 +216,13 @@ def register_vnfs_api(
             HTTPException: 404 if server not found, 500 for other errors.
         """
         try:
-            return service.get(uuid_or_name)
+            result = service.get(uuid_or_name)
+            # Whether this caller may apply an update (docs/update-channel.md §11.9).
+            result = {
+                **result,
+                "update_editable": caller_may_update(request, "vnfs_servers"),
+            }
+            return result
         except KeyError as e:
             raise HTTPException(status_code=404, detail=str(e))
         except Exception as exc:

@@ -14,7 +14,8 @@ vi.mock('react-router-dom', async () => {
   const actual = await vi.importActual('react-router-dom');
   return {
     ...actual,
-    useParams: () => ({ name: 'test-server' }),
+    // The page routes by UUID (/vmcp-servers/:uuid).
+    useParams: () => ({ uuid: 'test-uuid' }),
     useNavigate: () => vi.fn(),
   };
 });
@@ -23,11 +24,13 @@ vi.mock('react-router-dom', async () => {
 vi.mock('@/services/api', () => ({
   vmcpApi: {
     get: vi.fn(),
+    applyUpdate: vi.fn(),
     update: vi.fn(),
     delete: vi.fn(),
   },
   skillsApi: {
     list: vi.fn(),
+    get: vi.fn(() => Promise.resolve({ uuid: 'skill-uuid', name: 'test-skill', description: '' })),
   },
 }));
 
@@ -188,7 +191,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Error Handling', () => {
       renderComponent();
 
       await waitFor(() => {
-        expect(screen.getByText('test-server')).toBeInTheDocument();
+        expect(screen.getAllByText('test-server')[0]).toBeInTheDocument();
       });
 
       const downloadButton = screen.getByRole('button', { name: /download openapi spec/i });
@@ -236,7 +239,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Error Handling', () => {
       renderComponent();
 
       await waitFor(() => {
-        expect(screen.getByText('test-server')).toBeInTheDocument();
+        expect(screen.getAllByText('test-server')[0]).toBeInTheDocument();
       });
 
       const downloadButton = screen.getByRole('button', { name: /download openapi spec/i });
@@ -290,7 +293,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Error Handling', () => {
       renderComponent();
 
       await waitFor(() => {
-        expect(screen.getByText('test-server')).toBeInTheDocument();
+        expect(screen.getAllByText('test-server')[0]).toBeInTheDocument();
       });
 
       const downloadButton = screen.getByRole('button', { name: /download openapi spec/i });
@@ -363,7 +366,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Error Handling', () => {
       renderComponent();
 
       await waitFor(() => {
-        expect(screen.getByText('test-server')).toBeInTheDocument();
+        expect(screen.getAllByText('test-server')[0]).toBeInTheDocument();
       });
 
       const downloadButton = screen.getByRole('button', { name: /download openapi spec/i });

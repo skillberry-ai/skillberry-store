@@ -14,7 +14,8 @@ vi.mock('react-router-dom', async () => {
   const actual = await vi.importActual('react-router-dom');
   return {
     ...actual,
-    useParams: () => ({ name: 'test-server' }),
+    // The page routes by UUID (/vmcp-servers/:uuid).
+    useParams: () => ({ uuid: 'test-uuid' }),
     useNavigate: () => vi.fn(),
   };
 });
@@ -23,11 +24,13 @@ vi.mock('react-router-dom', async () => {
 vi.mock('@/services/api', () => ({
   vmcpApi: {
     get: vi.fn(),
+    applyUpdate: vi.fn(),
     update: vi.fn(),
     delete: vi.fn(),
   },
   skillsApi: {
     list: vi.fn(),
+    get: vi.fn(() => Promise.resolve({ uuid: 'skill-uuid', name: 'test-skill', description: '' })),
   },
 }));
 
@@ -299,7 +302,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Feature', () => {
       renderComponent();
 
       await waitFor(() => {
-        expect(screen.getByText('My-Server@2.0!')).toBeInTheDocument();
+        expect(screen.getAllByText('My-Server@2.0!')[0]).toBeInTheDocument();
       });
 
       const downloadButton = screen.getByRole('button', { name: /download openapi spec/i });
@@ -593,5 +596,105 @@ describe('VMCPServerDetailPage - OpenAPI Download Feature', () => {
       const downloadButton = screen.getByRole('button', { name: /download openapi spec/i });
       expect(downloadButton).toBeDisabled();
     });
+  });
+});
+
+// ── Skill follow (docs/update-channel.md §11.9) ─────────────────────
+
+describe('VMCPServerDetailPage - skill follow', () => {
+  const V1 = '11111111-1111-4111-8111-111111111111';
+  const V2 = '22222222-2222-4222-8222-222222222222';
+
+  const follower = {
+    uuid: 'test-uuid',
+    name: 'test-server',
+    description: 'Follows pdf',
+    version: '1.0.0',
+    state: 'approved' as const,
+    tags: [],
+    port: 8080,
+    skill_uuid: V1,
+    skill_uuid_or_name: 'pdf',
+    update_policy: 'notify' as const,
+    served_uuid: V1,
+    served_digest: 'sha256:0123456789abcdef',
+    served_at: '2026-01-01T00:00:00Z',
+    pending_uuid: V2,
+    pending_digest: 'sha256:fedcba9876543210',
+    follow_status: 'ok' as const,
+    update_editable: true,
+    running: true,
+    extra: {},
+  };
+
+  const disconnected = {
+    isConnected: false,
+    isConnecting: false,
+    tools: [],
+    prompts: [],
+    error: null,
+    connect: vi.fn(),
+    disconnect: vi.fn(),
+    getPrompt: vi.fn(),
+  };
+
+  const renderPage = () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    return render(
+      <QueryClientProvider client={client}>
+        <BrowserRouter>
+          <VMCPServerDetailPage />
+        </BrowserRouter>
+      </QueryClientProvider>
+    );
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(vmcpApi.get).mockResolvedValue(follower);
+    vi.mocked(skillsApi.list).mockResolvedValue([
+      { uuid: V2, name: 'pdf', description: 'pdf v2', parent: V1, created_at: '2026-02-01' },
+      { uuid: V1, name: 'pdf', description: 'pdf v1', parent: null, created_at: '2026-01-01' },
+    ] as any);
+    vi.mocked(useMCPClient).mockReturnValue(disconnected as any);
+  });
+
+  it('shows the binding and the pending update of a follower', async () => {
+    renderPage();
+    expect((await screen.findByTestId('served-binding')).textContent).toContain('Follows pdf');
+    expect(screen.getByText('A newer version is available')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Apply update' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('applies the pending update', async () => {
+    vi.mocked(vmcpApi.applyUpdate).mockResolvedValue({
+      applied: true,
+      served_uuid: V2,
+      served_digest: 'sha256:fedcba9876543210',
+      follow_status: 'ok',
+    });
+    renderPage();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Apply update' }));
+    await waitFor(() => expect(vmcpApi.applyUpdate).toHaveBeenCalledWith('test-uuid'));
+  });
+
+  it('opens the edit form in follow mode and sends the name, not skill_uuid', async () => {
+    vi.mocked(vmcpApi.update).mockResolvedValue({ message: 'ok' });
+    renderPage();
+    const user = userEvent.setup();
+    await screen.findByTestId('served-binding');
+    await user.click(screen.getByRole('button', { name: /edit/i }));
+    const select = (await screen.findByLabelText('Skill to follow')) as HTMLSelectElement;
+    expect(select.value).toBe('pdf');
+    expect((screen.getByLabelText('Notify') as HTMLInputElement).checked).toBe(true);
+    await user.click(screen.getByRole('button', { name: /^update$/i }));
+    await waitFor(() => expect(vmcpApi.update).toHaveBeenCalled());
+    const sent = vi.mocked(vmcpApi.update).mock.calls[0][1] as Record<string, unknown>;
+    expect(sent.skill_uuid_or_name).toBe('pdf');
+    expect(sent.update_policy).toBe('notify');
+    expect(sent).not.toHaveProperty('skill_uuid');
   });
 });

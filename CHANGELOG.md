@@ -341,6 +341,17 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   effort: a client that ignores these sees the change on its next list call or
   reconnect.
 
+  **In the UI**, the vNFS and vMCP create dialogs and edit forms choose between
+  "Follow the latest version of a skill (by name)" and "Pin a specific version",
+  and set the update policy. Follow mode lists each skill name once; pin mode lists
+  every version, newest first, with the latest one marked. The detail pages show
+  what is served ("Follows pdf" or "Pinned to pdf @ …", the served version and
+  digest), warn when a followed skill no longer exists, and offer **Apply update**
+  when a change is pending; the button is disabled for a user without `update`
+  on the server, from a new per-caller `update_editable` field on the server's GET.
+  The list pages label each server "Follows" or "Pinned", and "Update available"
+  while a change waits.
+
   **NFS servers refresh mounted clients in place**, without restarting the server:
   every existing mount is updated and new mounts see the current version. A client
   holding a handle to a file that was removed gets a stale-handle error, never a
@@ -581,6 +592,12 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `PUT /tools/{uuid_or_name}`. The npx archive cache is keyed on `modified_at`, so
   the npx index kept publishing the old digest after a module edit, and
   `npx skills update` never delivered it.
+- The UI's Playwright setup pointed at a dev server on port 5173, which nothing
+  starts; it now uses the Vite dev server's real port (8002, `VITE_UI_PORT`) and the
+  `/ui` base path, and `PLAYWRIGHT_BASE_URL` can point the specs at a running store.
+  Vitest no longer collects the Playwright specs under `ui/e2e/`, and the
+  `VMCPServerDetailPage` test suites mock the `uuid` route parameter the page
+  actually reads, so they exercise the page again.
 - **Editing a vNFS or vMCP server in the UI no longer leaks a server and its port.**
   The UI sends no `name` on update, and the update stored `name: null`; the
   running server was then registered under a key that the next update or delete

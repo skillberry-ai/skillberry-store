@@ -1613,7 +1613,7 @@ stage 4 implements `notify`. Since stage 1 has no refresh, that only matters aft
     not awaited; a session that raises is skipped and dropped from the set. If the helpers find
     FastMCP's internals missing, notifications are disabled with a warning, and swaps still work.
 
-#### Stage 7: GUI
+#### Stage 7: GUI — done ("GUI: create following or pinned vNFS and vMCP servers, and apply updates")
 
 *Implements §11.9.*
 
@@ -1644,6 +1644,29 @@ stage 4 implements `notify`. Since stage 1 has no refresh, that only matters aft
 - **Gates:** `make ui-typecheck`, `make ui-test`, `npm run test:e2e`, then `make test` and
   `make lint`.
 - **Commit:** "GUI: create following or pinned vNFS and vMCP servers, and apply updates".
+- **Implementation notes:**
+  - **The UI gates were red before this stage**, on `main` too: `make ui-typecheck` reported 152
+    errors and `make ui-test` 53 failing tests. The stage's bar was therefore *no new type error
+    and no new failing test*, with every new and extended test green; both hold (152 errors, all
+    pre-existing; 11 failing tests, all pre-existing and unrelated). Fixed along the way because
+    this stage extends those suites: the four `VMCPServerDetailPage*` suites mocked `useParams`
+    as `{ name }` while the page reads `{ uuid }`, so the page never loaded (and the name appears
+    three times once it does); vitest collected the Playwright specs; the Playwright config
+    pointed at port 5173. Still failing, unrelated: the Skill page cascade-delete suites, one
+    importer test, one `openApiGenerator` test, and two edge-case tests that assert
+    `URL.revokeObjectURL` ran while mocking the function that calls it.
+  - **`update_editable`** (added to the vNFS and vMCP GET responses, computed per caller like
+    `npx_publish_editable`) disables Apply update for a user without `update`. It is added to a
+    copy of the record, so it never reaches the dict cache or a backup.
+  - New test files assert with plain DOM properties rather than jest-dom matchers, like the
+    type-clean suites: the project's TypeScript setup does not know the jest-dom matcher types.
+  - `skillsApi.list` takes `{ fields }`; call sites that passed it straight to `queryFn` now wrap
+    it, since React Query would pass its context object as the options.
+  - The skill pickers fetch their own listing (`['skills', 'binding-picker']`); the pages'
+    unfiltered `skillsApi.list` queries that only fed the old picker are gone.
+  - Running Playwright here needed Chromium's system libraries, installed without root from
+    conda-forge and passed through `LD_LIBRARY_PATH` / `FONTCONFIG_FILE`; CI images normally
+    have them.
 
 #### Stage 8: documentation, SDK and changelog
 

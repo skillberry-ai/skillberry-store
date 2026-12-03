@@ -117,3 +117,51 @@ def test_behind_the_pep_update_rights_are_required(fresh_sbs_factory, kind):
     spec = client.app.openapi()
     op = spec["paths"][f"/{kind}_servers/{{uuid_or_name}}/apply-update"]["post"]
     assert op["operationId"] == f"apply_{kind}_server_update"
+
+
+# ── update_editable: may this caller apply an update? (§11.9) ─────────
+
+
+def test_caller_may_update_without_access_control():
+    from types import SimpleNamespace
+
+    from skillberry_store.fast_api.caller_permissions import caller_may_update
+
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()), state=SimpleNamespace())
+    assert caller_may_update(request, "vnfs_servers") is True
+    request.app.state.acl_cfg = AccessControlConfig(mode="disabled")
+    assert caller_may_update(request, "vnfs_servers") is True
+
+
+@pytest.mark.parametrize("kind, register, resource, cli_name", VENUES)
+def test_get_reports_update_editable(kind, register, resource, cli_name):
+    service = MagicMock()
+    service.get.return_value = {"uuid": "u1", "name": "srv"}
+    client = TestClient(_app(kind, register, service))
+    body = client.get(f"/{kind}_servers/srv").json()
+    assert body["update_editable"] is True
+    # The flag is added to a copy: the service's (cached) record is untouched.
+    assert "update_editable" not in service.get.return_value
+
+
+@pytest.mark.parametrize("kind", [v[0] for v in VENUES])
+def test_update_editable_behind_the_pep(fresh_sbs_factory, kind):
+    client = fresh_sbs_factory(_standalone_yaml())
+
+    def login(user):
+        token = client.post(
+            "/auth/login", json={"username": user, "password": f"{user}-pw"}
+        ).json()["token"]
+        return {"Authorization": f"Bearer {token}"}
+
+    root, alice = login("root"), login("alice")
+    response = client.post(f"/{kind}_servers/", params={"name": f"perm-{kind}"}, headers=root)
+    assert response.status_code == 200, response.text
+    uuid = response.json()["uuid"]
+    try:
+        assert client.get(f"/{kind}_servers/{uuid}", headers=root).json()["update_editable"] is True
+        reader_view = client.get(f"/{kind}_servers/{uuid}", headers=alice)
+        assert reader_view.status_code == 200
+        assert reader_view.json()["update_editable"] is False
+    finally:
+        client.delete(f"/{kind}_servers/{uuid}", headers=root)

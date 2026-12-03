@@ -34,16 +34,13 @@ import {
   FormSelectOption,
   Label,
   FileUpload,
-  Select,
-  SelectOption,
-  SelectList,
-  MenuToggle,
-  MenuToggleElement,
 } from '@patternfly/react-core';
 import { Table, Thead, Tr, Th, Tbody, Td, ThProps } from '@patternfly/react-table';
 import { PlusIcon, ServerIcon, SearchIcon, TrashIcon, ExportIcon, ImportIcon } from '@patternfly/react-icons';
-import { vmcpApi, skillsApi } from '@/services/api';
-import type { VMCPServer } from '@/types';
+import { vmcpApi } from '@/services/api';
+import type { UpdatePolicy, VMCPServer } from '@/types';
+import { SkillBindingPicker } from '../components/SkillBindingPicker';
+import { BindingLabels } from '../components/BindingLabels';
 
 type SortableColumn = 'name' | 'description' | 'state' | 'port' | 'version';
 
@@ -63,15 +60,13 @@ export function VMCPServersPage() {
     state: 'approved' as 'unknown' | 'any' | 'new' | 'checked' | 'approved',
     tags: [] as string[],
     port: undefined as number | undefined,
-    skill_uuid: '',
+    skill_uuid_or_name: '',
+    update_policy: 'auto' as UpdatePolicy,
   });
   const [tagInput, setTagInput] = useState('');
   const [createError, setCreateError] = useState('');
   const [selectedServers, setSelectedServers] = useState<string[]>([]);
   
-  // Skill selection state
-  const [isSkillSelectOpen, setIsSkillSelectOpen] = useState(false);
-  const [skillSearchTerm, setSkillSearchTerm] = useState('');
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [deleteError, setDeleteError] = useState('');
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
@@ -130,11 +125,6 @@ export function VMCPServersPage() {
   });
 
   // Modal picker still needs every skill.
-  const { data: allSkills } = useQuery({
-    queryKey: ['skills'],
-    queryFn: skillsApi.list,
-  });
-
   // ── Unified accessors ─────────────────────────────────────────────
   const displayedServers: VMCPServer[] = isSemantic
     ? semanticQuery.data ?? []
@@ -159,7 +149,8 @@ export function VMCPServersPage() {
         state: 'approved',
         tags: [],
         port: undefined,
-        skill_uuid: '',
+        skill_uuid_or_name: '',
+        update_policy: 'auto',
       });
       setTagInput('');
       setCreateError('');
@@ -192,41 +183,6 @@ export function VMCPServersPage() {
     }
     console.log('Creating VMCP server with data:', newServer);
     createMutation.mutate(newServer);
-  };
-
-  // Filter skills based on search term
-  const filteredSkills = useMemo(() => {
-    if (!allSkills) return [];
-    if (!skillSearchTerm) return allSkills;
-    const lowerSearch = skillSearchTerm.toLowerCase();
-    return allSkills.filter(skill =>
-      skill.name.toLowerCase().includes(lowerSearch) ||
-      skill.description?.toLowerCase().includes(lowerSearch)
-    );
-  }, [allSkills, skillSearchTerm]);
-
-  const handleSelectSkill = (_event: any, value: string | number | undefined) => {
-    if (typeof value === 'string') {
-      const selectedSkill = allSkills?.find(s => s.uuid === value);
-      if (selectedSkill) {
-        setNewServer({
-          ...newServer,
-          skill_uuid: selectedSkill.uuid,
-          name: selectedSkill.name,
-          description: selectedSkill.description || '',
-        });
-        setSkillSearchTerm('');
-        setIsSkillSelectOpen(false);
-      }
-    }
-  };
-
-  const handleClearSkill = () => {
-    setNewServer({
-      ...newServer,
-      skill_uuid: '',
-    });
-    setSkillSearchTerm('');
   };
 
   const handleAddTag = () => {
@@ -473,6 +429,7 @@ export function VMCPServersPage() {
                 <Th width={15}>Tags</Th>
                 <Th sort={getSortParams(3)} width={10}>Port</Th>
                 <Th width={10}>Status</Th>
+                <Th width={10}>Skill</Th>
                 <Th sort={getSortParams(4)} width={10}>Version</Th>
               </Tr>
             </Thead>
@@ -545,6 +502,13 @@ export function VMCPServersPage() {
                     )}
                   </Td>
                   <Td
+                    dataLabel="Skill"
+                    onClick={() => navigate(`/vmcp-servers/${server.uuid}`)}
+                    style={{ cursor: 'pointer' }}
+                  >
+                    <BindingLabels server={server} />
+                  </Td>
+                  <Td
                     dataLabel="Version"
                     onClick={() => navigate(`/vmcp-servers/${server.uuid}`)}
                     style={{ cursor: 'pointer' }}
@@ -583,10 +547,10 @@ export function VMCPServersPage() {
             state: 'approved',
             tags: [],
             port: undefined,
-            skill_uuid: '',
+            skill_uuid_or_name: '',
+            update_policy: 'auto',
           });
           setTagInput('');
-          setSkillSearchTerm('');
           setCreateError('');
         }}
         actions={[
@@ -610,10 +574,10 @@ export function VMCPServersPage() {
                 state: 'approved',
                 tags: [],
                 port: undefined,
-                skill_uuid: '',
+                skill_uuid_or_name: '',
+                update_policy: 'auto',
               });
               setTagInput('');
-              setSkillSearchTerm('');
               setCreateError('');
             }}
           >
@@ -627,77 +591,20 @@ export function VMCPServersPage() {
           </Alert>
         )}
         <Form>
-          <FormGroup label="Skill" fieldId="server-skill">
-            <Text component="small" style={{ display: 'block', marginBottom: '0.5rem', color: '#6a6e73' }}>
-              Search and select a skill to expose via this VMCP server
-            </Text>
-            <Select
-              id="server-skill-select"
-              isOpen={isSkillSelectOpen}
-              selected={null}
-              onSelect={handleSelectSkill}
-              onOpenChange={(isOpen) => setIsSkillSelectOpen(isOpen)}
-              toggle={(toggleRef: React.Ref<MenuToggleElement>) => (
-                <MenuToggle
-                  ref={toggleRef}
-                  onClick={() => setIsSkillSelectOpen(!isSkillSelectOpen)}
-                  isExpanded={isSkillSelectOpen}
-                  style={{ width: '100%' }}
-                >
-                  {newServer.skill_uuid
-                    ? (allSkills?.find(s => s.uuid === newServer.skill_uuid)?.name || newServer.skill_uuid)
-                    : 'Select a skill...'}
-                </MenuToggle>
-              )}
-            >
-              <SelectList style={{ maxHeight: '300px', overflowY: 'auto' }}>
-                <TextInput
-                  type="search"
-                  value={skillSearchTerm}
-                  onChange={(_, value) => setSkillSearchTerm(value)}
-                  placeholder="Search skills..."
-                  style={{ padding: '0.5rem', borderBottom: '1px solid #d2d2d2' }}
-                />
-                {filteredSkills.length === 0 ? (
-                  <SelectOption isDisabled>
-                    {skillSearchTerm ? 'No skills found' : 'Start typing to search...'}
-                  </SelectOption>
-                ) : (
-                  filteredSkills.map((skill) => (
-                    <SelectOption key={skill.uuid} value={skill.uuid}>
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
-                        <div style={{ fontWeight: 'bold' }}>{skill.name}</div>
-                        <div style={{ fontSize: '0.85em', color: '#6a6e73', fontFamily: 'monospace' }}>
-                          UUID: {skill.uuid}
-                        </div>
-                        {skill.description && (
-                          <div style={{ fontSize: '0.9em', color: '#6a6e73' }}>
-                            {skill.description}
-                          </div>
-                        )}
-                      </div>
-                    </SelectOption>
-                  ))
-                )}
-              </SelectList>
-            </Select>
-            {newServer.skill_uuid && (
-              <div style={{ marginTop: '0.5rem' }}>
-                <Button
-                  variant="plain"
-                  onClick={handleClearSkill}
-                  style={{
-                    padding: '0.25rem 0.5rem',
-                    backgroundColor: '#e7f1fa',
-                    border: '1px solid #bee1f4',
-                    borderRadius: '3px',
-                  }}
-                >
-                  {allSkills?.find(s => s.uuid === newServer.skill_uuid)?.name || newServer.skill_uuid} ✕
-                </Button>
-              </div>
-            )}
-          </FormGroup>
+          <SkillBindingPicker
+            idPrefix="create-vmcp-binding"
+            value={newServer.skill_uuid_or_name}
+            policy={newServer.update_policy}
+            onChange={({ skill_uuid_or_name, skill }) =>
+              setNewServer(current => ({
+                ...current,
+                skill_uuid_or_name,
+                // Picking a skill pre-fills the server's name and description.
+                ...(skill ? { name: skill.name, description: skill.description || '' } : {}),
+              }))
+            }
+            onPolicyChange={update_policy => setNewServer(current => ({ ...current, update_policy }))}
+          />
           <FormGroup label="Name" isRequired fieldId="server-name">
             <TextInput
               isRequired

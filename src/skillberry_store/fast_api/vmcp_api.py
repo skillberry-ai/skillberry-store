@@ -7,6 +7,7 @@ from typing import Annotated, List, Optional
 from fastapi import FastAPI, HTTPException, Query, Request
 
 from skillberry_store.access_control.decorator import requires
+from skillberry_store.fast_api.caller_permissions import caller_may_update
 from skillberry_store.modules.lifecycle import LifecycleState
 from skillberry_store.schemas.vmcp_schema import VmcpSchema
 from skillberry_store.utils.utils import SKILLBERRY_CONTEXT, unflatten_keys
@@ -215,7 +216,7 @@ def register_vmcp_api(
         tags=[tags],
         openapi_extra={"x-cli-name": "get-vmcp-server", "x-mcp-tool": True},
     )
-    def get_vmcp_server(uuid_or_name: str):
+    def get_vmcp_server(uuid_or_name: str, request: Request):
         """Get metadata for a specific virtual MCP server by UUID or name.
 
         Retrieves the complete manifest/metadata for a virtual MCP server identified
@@ -231,7 +232,13 @@ def register_vmcp_api(
             HTTPException: 404 if server not found, 500 for other errors.
         """
         try:
-            return service.get(uuid_or_name)
+            result = service.get(uuid_or_name)
+            # Whether this caller may apply an update (docs/update-channel.md §11.9).
+            result = {
+                **result,
+                "update_editable": caller_may_update(request, "vmcp_servers"),
+            }
+            return result
         except KeyError as e:
             raise HTTPException(status_code=404, detail=str(e))
         except Exception as e:
