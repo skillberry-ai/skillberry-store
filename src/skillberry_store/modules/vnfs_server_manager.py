@@ -4,15 +4,16 @@ import json
 import logging
 import threading
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from skillberry_store.modules.skill_binding import (
+    is_following,
     migrate_legacy_record,
     record_served_state,
     resolve_binding,
     skill_reference,
 )
-from skillberry_store.modules.vnfs_server import VirtualNfsServer
+from skillberry_store.modules.vnfs_server import VirtualNfsServer, version_marker
 from skillberry_store.modules.object_handler import get_object_handler
 from skillberry_store.tools.configure import get_vnfs_directory
 from skillberry_store.utils.utils import make_name_with_uuid
@@ -133,6 +134,78 @@ class VirtualNfsServerManager:
         with self._lock:
             return list(self.servers.keys())
 
+    # ------------------------------------------------------------------
+    # Skill follow (docs/update-channel.md §11.4, §11.5)
+    # ------------------------------------------------------------------
+
+    def all_servers(self) -> List[VirtualNfsServer]:
+        """Every runtime server."""
+        with self._lock:
+            return list(self.servers.values())
+
+    def get_server_by_uuid(self, uuid: str) -> Optional[VirtualNfsServer]:
+        """The runtime server of the vNFS record ``uuid``, or ``None``."""
+        with self._lock:
+            for server in self.servers.values():
+                if server.uuid == uuid:
+                    return server
+        return None
+
+    def find_servers(
+        self, names: Set[str], served_uuids: Set[str]
+    ) -> List[VirtualNfsServer]:
+        """Runtime servers that follow one of ``names`` or serve one of
+        ``served_uuids`` (§11.4). There are few servers, so this is a scan
+        rather than an index that would have to be kept consistent.
+        """
+        found = []
+        with self._lock:
+            for server in self.servers.values():
+                ref = server.skill_uuid_or_name
+                follows = ref in names and is_following({"skill_uuid_or_name": ref})
+                if follows or (
+                    server.served_uuid is not None
+                    and server.served_uuid in served_uuids
+                ):
+                    found.append(server)
+        return found
+
+    def build_version(
+        self, served_uuid: Optional[str]
+    ) -> Tuple[Dict[str, bytes], str, Optional[str]]:
+        """Build the tree a server would serve for ``served_uuid``.
+
+        Gathers through :meth:`_resolve_skill`, the same path a startup build
+        uses, so a refresh and a boot hash identical inputs (§11.3).
+
+        Returns:
+            ``(files, digest, skill_name)``.
+        """
+        from skillberry_store.tools.anthropic.exporter import (
+            build_skill_files,
+            tree_digest,
+        )
+
+        skill, tools, snippets, tool_modules = self._resolve_skill(served_uuid)
+        files = build_skill_files(skill, tools, snippets, tool_modules)
+        return files, tree_digest(files), (skill or {}).get("name")
+
+    def apply_version(
+        self,
+        server: VirtualNfsServer,
+        served_uuid: Optional[str],
+        files: Dict[str, bytes],
+        digest: str,
+        skill_name: Optional[str],
+        served_at: str,
+    ) -> None:
+        """Swap ``server`` to a tree built by :meth:`build_version`."""
+        marker = version_marker(
+            server.skill_uuid_or_name, skill_name, served_uuid, digest, served_at
+        )
+        server.apply(files, marker)
+        server.skill_uuid = served_uuid
+
     def get_server_details(self, name: str, uuid: str) -> Dict[str, Any]:
         """Get detailed information about a virtual NFS server.
 
@@ -160,6 +233,9 @@ class VirtualNfsServerManager:
                 "protocol": server.protocol,
                 "running": server.running,
                 "export_path": str(server.export_path),
+                "served_path": (
+                    str(server.served_path) if server.served_path else None
+                ),
             }
 
     # ------------------------------------------------------------------

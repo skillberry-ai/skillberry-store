@@ -220,6 +220,7 @@ VNFS_FIELD_TAGS: FieldTags = {
     "_enhance":    {"narrow", "wide", "full"},
     "running":     {"narrow", "wide", "full"},
     "export_path": {"narrow", "wide", "full"},
+    "served_path": {"narrow", "wide", "full"},
     # The skill binding and its served state (docs/update-channel.md §11.1).
     # The reference, policy, status and pending version are in ``narrow`` so
     # the list pages can show "Follows" / "Pinned" / "Update available".

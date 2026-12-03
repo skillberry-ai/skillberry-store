@@ -37,6 +37,13 @@ delete_vnfs_counter = Counter(f"{prom_prefix}delete_counter", "vNFS delete opera
 update_vnfs_counter = Counter(f"{prom_prefix}update_counter", "vNFS update operations")
 start_vnfs_counter = Counter(f"{prom_prefix}start_counter", "vNFS start operations")
 search_vnfs_counter = Counter(f"{prom_prefix}search_counter", "vNFS search operations")
+reconcile_vnfs_counter = Counter(
+    f"{prom_prefix}reconcile_counter",
+    "vNFS skill-follow reconciles, by result (docs/update-channel.md §11.5)",
+    ["result"],
+)
+
+RECONCILE_RESULTS = ("applied", "pending", "noop", "not_found", "error")
 
 
 def _to_ns(data: Dict[str, Any], served_uuid: Optional[str]) -> SimpleNamespace:
@@ -73,6 +80,12 @@ def _skills_handler():
     from skillberry_store.services.registry import get_service
 
     return get_service("skill").handler
+
+
+def _served_path(runtime: Any) -> Optional[str]:
+    """The runtime's current version directory (§11.6.1), or ``None``."""
+    path = getattr(runtime, "served_path", None) if runtime is not None else None
+    return str(path) if path else None
 
 
 class VnfsService:
@@ -273,9 +286,11 @@ class VnfsService:
                     )
                     d["running"] = runtime is not None and runtime.running
                     d["export_path"] = str(runtime.export_path) if runtime else None
+                    d["served_path"] = _served_path(runtime)
                 except Exception:
                     d["running"] = False
                     d["export_path"] = None
+                    d["served_path"] = None
                 return d
         except KeyError:
             raise
@@ -299,6 +314,7 @@ class VnfsService:
         enriched = dict(item)
         enriched["running"] = runtime is not None and runtime.running
         enriched["export_path"] = str(runtime.export_path) if runtime else None
+        enriched["served_path"] = _served_path(runtime)
         # Preserve the historical default for ``protocol`` when the on-disk
         # dict omits it.
         enriched.setdefault("protocol", "webdav")
@@ -607,6 +623,81 @@ class VnfsService:
         except Exception as exc:
             logger.error(f"Error starting vnfs server '{uuid_or_name}': {exc}")
             raise
+
+    # ------------------------------------------------------------------
+    # Skill follow (docs/update-channel.md §11.4, §11.5)
+    # ------------------------------------------------------------------
+
+    def follow_targets(self, names, served_uuids) -> List[str]:
+        """UUIDs of the servers that follow one of ``names`` or serve one of
+        ``served_uuids`` (the :class:`FollowVenue` hook)."""
+        return [s.uuid for s in self.server_manager.find_servers(names, served_uuids)]
+
+    def all_server_uuids(self) -> List[str]:
+        """UUIDs of every runtime server, for the periodic sweep."""
+        return [s.uuid for s in self.server_manager.all_servers()]
+
+    def reconcile(self, uuid: str) -> str:
+        """Bring one running server up to date with its skill reference (§11.5).
+
+        Runs under the record's write lock, so it never interleaves with an
+        update, start or delete of the same server. Compares a digest of what
+        the server should serve with the stored ``served_digest`` and does
+        nothing when they match, which makes a redundant reconcile cheap.
+
+        A reference that resolves to nothing is R4: the server serves an empty
+        tree and reports ``skill_not_found``, whatever the policy.
+
+        Returns:
+            One of ``applied``, ``pending``, ``noop``, ``not_found``, ``error``.
+            ``pending`` is reserved for the ``notify`` policy (stage 4); until
+            then every server behaves as ``auto``.
+        """
+        result = "error"
+        try:
+            with self.handler.write_lock(uuid):
+                try:
+                    record = dict(self.handler.read_dict(uuid))
+                except Exception:
+                    result = "noop"  # deleted meanwhile
+                    return result
+                runtime = self.server_manager.get_server_by_uuid(uuid)
+                if runtime is None or not runtime.running:
+                    result = "noop"  # nothing is served, so nothing to refresh
+                    return result
+                migrated = migrate_legacy_record(record)
+                if not skill_reference(record):
+                    result = "noop"
+                    return result
+                target = resolve_binding(record, _skills_handler())
+                files, digest, skill_name = self.server_manager.build_version(target)
+                now = datetime.now(timezone.utc).isoformat()
+                unchanged = (target, digest) == (
+                    record.get("served_uuid"),
+                    record.get("served_digest"),
+                ) and digest == runtime.served_digest
+                if unchanged:
+                    if record_served_state(record, target, digest, now) or migrated:
+                        self.handler.write_dict(uuid, record)
+                    result = "noop" if target else "not_found"
+                    return result
+                self.server_manager.apply_version(
+                    runtime, target, files, digest, skill_name, now
+                )
+                record_served_state(record, target, digest, now)
+                self.handler.write_dict(uuid, record)
+                result = "applied" if target else "not_found"
+                logger.info(
+                    f"vNFS server '{record.get('name')}' now serves "
+                    f"{target or 'nothing'} ({digest})"
+                )
+                return result
+        except Exception as exc:
+            result = "error"
+            logger.error(f"Error reconciling vnfs server '{uuid}': {exc}")
+            raise
+        finally:
+            reconcile_vnfs_counter.labels(result=result).inc()
 
     def delete(self, uuid_or_name: str) -> None:
         """Delete a vNFS server and stop its runtime process.

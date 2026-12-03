@@ -375,3 +375,168 @@ def test_update_without_a_name_keeps_the_stored_name(follow_env):
     assert removed == [("f", uuid), ("f", uuid)]
     added = [c.args[0].name for c in svc.server_manager.add_server.call_args_list]
     assert added == ["f", "f", "f"]
+
+
+# ── reconcile (docs/update-channel.md §11.5, stage 2) ─────────────────
+
+
+@pytest.fixture()
+def live_env(tmp_path, monkeypatch):
+    """A real VnfsService over real handlers and a real manager; the WebDAV
+    backend builds its provider but binds no socket."""
+    from pathlib import Path
+
+    from skillberry_store.modules import vnfs_server_manager as mgr_mod
+    from skillberry_store.modules.vnfs_server import (
+        WebDavBackend,
+        swappable_filesystem_provider_class,
+    )
+    from skillberry_store.modules.vnfs_server_manager import VirtualNfsServerManager
+
+    handlers = {
+        t: ObjectHandler(str(tmp_path / t), t) for t in ("skill", "tool", "snippet", "vnfs")
+    }
+    monkeypatch.setattr(mgr_mod, "get_object_handler", lambda t: handlers[t])
+    monkeypatch.setattr(mgr_mod, "get_vnfs_directory", lambda: str(tmp_path / "vnfs"))
+
+    def fake_start(self, export_path, port):
+        self._provider = swappable_filesystem_provider_class()(
+            export_path, jail_folder=self._jail_root
+        )
+
+    monkeypatch.setattr(WebDavBackend, "start", fake_start)
+    monkeypatch.setattr(WebDavBackend, "stop", lambda self: None)
+    skill_service = MagicMock()
+    skill_service.handler = handlers["skill"]
+    monkeypatch.setattr(
+        "skillberry_store.services.registry.get_service", lambda _t: skill_service
+    )
+    manager = VirtualNfsServerManager()
+    svc = VnfsService(handlers["vnfs"], manager)
+
+    def skill_md(uuid):
+        runtime = manager.get_server_by_uuid(uuid)
+        path = runtime.backend._provider._loc_to_file_path("/pdf/SKILL.md")
+        return Path(path).read_text() if Path(path).exists() else None
+
+    yield svc, handlers, skill_md
+    manager.cleanup_all_servers()
+
+
+def _version(handlers, name, description):
+    skills = handlers["skill"]
+    uuid = str(_uuidlib.uuid4())
+    skills.write_dict(
+        uuid,
+        {
+            "uuid": uuid,
+            "name": name,
+            "description": description,
+            "parent": skills.get_cache_parent_for_head(uuid, name),
+            "tool_uuids": [],
+            "snippet_uuids": [],
+        },
+    )
+    skills.update_cache(uuid, new_name=name)
+    return uuid
+
+
+def _counter(result):
+    from skillberry_store.services.vnfs_service import reconcile_vnfs_counter
+
+    return reconcile_vnfs_counter.labels(result=result)._value.get()
+
+
+def test_reconcile_is_a_noop_for_an_unchanged_digest(live_env):
+    svc, handlers, skill_md = live_env
+    _version(handlers, "pdf", "One")
+    uuid = svc.create({"name": "f", "skill_uuid_or_name": "pdf"})["uuid"]
+    before = dict(handlers["vnfs"].read_dict(uuid))
+    served_path = svc.server_manager.get_server_by_uuid(uuid).served_path
+    noops = _counter("noop")
+    assert svc.reconcile(uuid) == "noop"
+    assert _counter("noop") == noops + 1
+    assert handlers["vnfs"].read_dict(uuid) == before
+    assert svc.server_manager.get_server_by_uuid(uuid).served_path == served_path
+
+
+def test_reconcile_applies_a_new_head(live_env):
+    svc, handlers, skill_md = live_env
+    v1 = _version(handlers, "pdf", "One")
+    uuid = svc.create({"name": "f", "skill_uuid_or_name": "pdf"})["uuid"]
+    v2 = _version(handlers, "pdf", "Two")
+    assert svc.reconcile(uuid) == "applied"
+    stored = handlers["vnfs"].read_dict(uuid)
+    assert stored["served_uuid"] == stored["skill_uuid"] == v2
+    assert stored["follow_status"] == "ok"
+    assert "Two" in skill_md(uuid)
+    assert svc.server_manager.get_server_by_uuid(uuid).served_uuid == v2
+    assert v1 != v2
+
+
+def test_reconcile_applies_an_in_place_edit_of_a_pinned_uuid(live_env):
+    svc, handlers, skill_md = live_env
+    v1 = _version(handlers, "pdf", "One")
+    uuid = svc.create({"name": "p", "skill_uuid_or_name": v1})["uuid"]
+    digest = handlers["vnfs"].read_dict(uuid)["served_digest"]
+    record = dict(handlers["skill"].read_dict(v1))
+    handlers["skill"].write_dict(v1, {**record, "description": "One, edited"})
+    _version(handlers, "pdf", "A newer version a pinned server ignores")
+    assert svc.reconcile(uuid) == "applied"
+    stored = handlers["vnfs"].read_dict(uuid)
+    assert stored["served_uuid"] == v1
+    assert stored["served_digest"] != digest
+    assert "One, edited" in skill_md(uuid)
+
+
+def test_reconcile_serves_an_empty_tree_when_the_name_is_deleted(live_env):
+    svc, handlers, skill_md = live_env
+    v1 = _version(handlers, "pdf", "One")
+    uuid = svc.create({"name": "f", "skill_uuid_or_name": "pdf"})["uuid"]
+    handlers["skill"].update_cache(v1, new_name=None, old_name="pdf", old_parent=None)
+    handlers["skill"].delete_object(v1)
+    assert svc.reconcile(uuid) == "not_found"
+    stored = handlers["vnfs"].read_dict(uuid)
+    assert stored["served_uuid"] is None and stored["skill_uuid"] is None
+    assert stored["follow_status"] == "skill_not_found"
+    runtime = svc.server_manager.get_server_by_uuid(uuid)
+    from skillberry_store.modules.vnfs_server import VERSION_MARKER
+
+    assert [p.name for p in runtime.served_path.iterdir()] == [VERSION_MARKER]
+    # A second pass changes nothing, and still reports not_found.
+    path = runtime.served_path
+    assert svc.reconcile(uuid) == "not_found"
+    assert runtime.served_path == path
+
+
+def test_reconcile_rolls_back_when_the_head_is_deleted(live_env):
+    svc, handlers, skill_md = live_env
+    v1 = _version(handlers, "pdf", "One")
+    v2 = _version(handlers, "pdf", "Two")
+    uuid = svc.create({"name": "f", "skill_uuid_or_name": "pdf"})["uuid"]
+    handlers["skill"].update_cache(v2, new_name=None, old_name="pdf", old_parent=v1)
+    handlers["skill"].delete_object(v2)
+    assert svc.reconcile(uuid) == "applied"
+    assert handlers["vnfs"].read_dict(uuid)["served_uuid"] == v1
+    assert "One" in skill_md(uuid)
+
+
+def test_reconcile_of_a_deleted_or_stopped_server_is_a_noop(live_env):
+    svc, handlers, _ = live_env
+    _version(handlers, "pdf", "One")
+    assert svc.reconcile(str(_uuidlib.uuid4())) == "noop"
+    uuid = svc.create({"name": "f", "skill_uuid_or_name": "pdf"})["uuid"]
+    svc.server_manager.remove_server("f", uuid)
+    assert svc.reconcile(uuid) == "noop"
+
+
+def test_follow_targets_and_all_server_uuids(live_env):
+    svc, handlers, _ = live_env
+    v1 = _version(handlers, "pdf", "One")
+    f = svc.create({"name": "f", "skill_uuid_or_name": "pdf"})["uuid"]
+    p = svc.create({"name": "p", "skill_uuid_or_name": v1})["uuid"]
+    assert svc.follow_targets({"pdf"}, set()) == [f]
+    assert sorted(svc.follow_targets(set(), {v1})) == sorted([f, p])
+    assert sorted(svc.all_server_uuids()) == sorted([f, p])
+    # A pinned reference is a UUID, so it never matches a name.
+    assert svc.follow_targets({v1}, set()) == []

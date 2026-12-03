@@ -215,7 +215,20 @@ async def _sbs_lifespan(app: FastAPI):
     _check_vector_db_backend()
     app.state.encoder_warmup_task = asyncio.create_task(_warm_semantic_encoder())
     app.state.cli_prepare_task = asyncio.create_task(_prepare_cli_artifacts(app))
-    yield
+    # Skill follow safety net (docs/update-channel.md §11.4): reconcile every
+    # vNFS / vMCP server periodically, for changes that emit no event.
+    sweep_task = None
+    follow = getattr(app.state, "skill_follow", None)
+    if follow is not None:
+        from skillberry_store.modules.skill_follow import reconcile_interval
+
+        sweep_task = asyncio.create_task(follow.run_sweeps(reconcile_interval()))
+        app.state.follow_sweep_task = sweep_task
+    try:
+        yield
+    finally:
+        if sweep_task is not None:
+            sweep_task.cancel()
 
 
 def ui_dist_dir() -> Path:
@@ -299,6 +312,15 @@ class SBS(FastAPI):
         snippets_service = get_service("snippet")
         vnfs_service = get_service("vnfs")
         vmcp_service = get_service("vmcp")
+
+        # Refresh servers that follow a skill when it changes (docs/update-
+        # channel.md §11.4). Registered here, before the PluginLoader is
+        # constructed: the loader attributes handlers to plugins by diffing the
+        # handler registry around plugin import, so these stay unowned and
+        # always run.
+        from skillberry_store.modules.skill_follow import register_follow_handlers
+
+        self.state.skill_follow = register_follow_handlers(vnfs_service=vnfs_service)
 
         from skillberry_store.services.admin_service import AdminService
 

@@ -1,15 +1,50 @@
 """Virtual NFS server implementation with pluggable filesystem backends."""
 
+import json
 import logging
 import os
 import shutil
 import socket
 import tempfile
+import threading
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
+
+# Written at the root of every version directory, next to ``<skill-name>/``
+# (docs/update-channel.md §11.6.3). Agents look for skill directories, so a
+# dotfile at the mount root is ignored by them, and a user can see which version
+# is mounted. It is not part of the content digest (§11.3).
+VERSION_MARKER = ".sbs-version.json"
+VERSION_DIR_PREFIX = "v"
+
+
+def version_marker(
+    skill_uuid_or_name: Optional[str],
+    skill_name: Optional[str],
+    skill_uuid: Optional[str],
+    content_digest: Optional[str],
+    served_at: str,
+) -> Dict[str, Any]:
+    """The contents of :data:`VERSION_MARKER` for one applied version."""
+    from skillberry_store.modules.skill_binding import is_following
+
+    if not skill_uuid_or_name:
+        binding = None
+    elif is_following({"skill_uuid_or_name": skill_uuid_or_name}):
+        binding = "follow"
+    else:
+        binding = "pinned"
+    return {
+        "skill_uuid_or_name": skill_uuid_or_name,
+        "skill_name": skill_name,
+        "skill_uuid": skill_uuid,
+        "content_digest": content_digest,
+        "served_at": served_at,
+        "binding": binding,
+    }
 
 
 class FilesystemServerBackend(ABC):
@@ -21,6 +56,14 @@ class FilesystemServerBackend(ABC):
     @abstractmethod
     def stop(self) -> None: ...
 
+    @abstractmethod
+    def swap(self, export_path: str) -> None:
+        """Serve ``export_path`` from now on, without restarting (§11.6.2).
+
+        ``export_path`` is a fully written directory. Implementations must make
+        the switch atomic: a reader sees either the old tree or the new one.
+        """
+
 
 class ShenanigaNFSBackend(FilesystemServerBackend):
     """User-space NFSv3 via ShenanigaNFS. No root required."""
@@ -29,12 +72,17 @@ class ShenanigaNFSBackend(FilesystemServerBackend):
         self._thread = None
         self._loop = None
         self._task = None
+        # The directory a new mount snapshots. ShenanigaNFS calls the factory
+        # once per mount, so reading it there makes new mounts see the current
+        # version. Mounts that already exist keep their snapshot until they are
+        # refreshed in place (stage 3); a restart is deliberately not used,
+        # because it would invalidate every mount (§11.6.2).
+        self._export_path: Optional[str] = None
 
     def start(self, export_path: str, port: int) -> None:
         import asyncio
         import math
         import secrets
-        import threading
 
         try:
             from shenaniganfs.fs import (
@@ -83,10 +131,11 @@ class ShenanigaNFSBackend(FilesystemServerBackend):
                         )
                         parent.link_child(entry)
 
+        self._export_path = export_path
         handle_encoder = VerifyingFileHandleEncoder(hmac_secret=secrets.token_bytes(16))
         fs_manager = FileSystemManager(
             handle_encoder=handle_encoder,
-            factories={b"/": lambda ctx: PathFS(export_path)},
+            factories={b"/": lambda ctx: PathFS(self._export_path)},
         )
 
         transport_server = TCPTransportServer("0.0.0.0", port)
@@ -122,20 +171,83 @@ class ShenanigaNFSBackend(FilesystemServerBackend):
             self._loop.call_soon_threadsafe(self._task.cancel)
         logger.info("ShenanigaNFS backend stopped")
 
+    def swap(self, export_path: str) -> None:
+        """Point new mounts at ``export_path`` (one attribute assignment)."""
+        self._export_path = export_path
+        logger.info(f"ShenanigaNFS backend now serves {export_path} to new mounts")
+
+
+_SWAPPABLE_PROVIDER_CLASS = None
+
+
+def swappable_filesystem_provider_class():
+    """The ``SwappableFilesystemProvider`` class (wsgidav is imported lazily).
+
+    A read-only ``FilesystemProvider`` whose served directory can be swapped
+    while requests are in flight (§11.6.2):
+
+    - ``swap`` assigns ``root_folder_path``, which wsgidav's
+      ``_loc_to_file_path`` reads once per request. A single attribute
+      assignment is atomic in CPython, so every request resolves against either
+      the old tree or the new one.
+    - wsgidav (4.4) also checks each resolved path against
+      ``root_folder_path_real``, captured once in ``__init__``. That is pinned to
+      the *jail*, the server root that holds every version directory, so the
+      check keeps passing after a swap without a second, non-atomic assignment.
+    - Because the jail also holds the previous version directory, a ``..``
+      segment is refused outright: a client must not reach another version.
+
+    A unit test pins the wsgidav behaviour this relies on, so an upgrade that
+    changes it fails loudly.
+    """
+    global _SWAPPABLE_PROVIDER_CLASS
+    if _SWAPPABLE_PROVIDER_CLASS is not None:
+        return _SWAPPABLE_PROVIDER_CLASS
+
+    from wsgidav.dav_error import HTTP_FORBIDDEN, DAVError
+    from wsgidav.fs_dav_provider import FilesystemProvider
+
+    class SwappableFilesystemProvider(FilesystemProvider):
+        def __init__(self, root_folder: str, jail_folder: Optional[str] = None):
+            super().__init__(root_folder, readonly=True, fs_opts={})
+            self.jail_folder = os.path.abspath(jail_folder or root_folder)
+            self.root_folder_path_real = os.path.realpath(self.jail_folder)
+            self._check_in_jail(self.root_folder_path)
+
+        def _check_in_jail(self, folder: str) -> None:
+            real = os.path.realpath(folder)
+            if not self._is_equal_or_child_path(self.root_folder_path_real, real):
+                raise ValueError(f"{folder!r} is outside {self.jail_folder!r}")
+
+        def swap(self, root_folder: str) -> None:
+            folder = os.path.abspath(root_folder)
+            if not os.path.isdir(folder):
+                raise ValueError(f"Invalid root path: {folder}")
+            self._check_in_jail(folder)
+            self.root_folder_path = folder
+
+        def _loc_to_file_path(self, path: str, environ: dict = None):
+            if ".." in path.split("/"):
+                raise DAVError(HTTP_FORBIDDEN, "'..' is not allowed in a path")
+            return super()._loc_to_file_path(path, environ)
+
+    _SWAPPABLE_PROVIDER_CLASS = SwappableFilesystemProvider
+    return SwappableFilesystemProvider
+
 
 class WebDavBackend(FilesystemServerBackend):
     """WebDAV via wsgidav. Serves export_path as a read-only static file tree."""
 
-    def __init__(self):
+    def __init__(self, jail_root: Optional[str] = None):
         self._server = None
         self._thread = None
+        self._provider = None
+        # The directory every served version lives under (§11.6.1).
+        self._jail_root = jail_root
 
     def start(self, export_path: str, port: int) -> None:
-        import threading
-
         try:
             from wsgidav.wsgidav_app import WsgiDAVApp
-            from wsgidav.fs_dav_provider import FilesystemProvider
             from cheroot import wsgi as cheroot_wsgi
         except ImportError as exc:
             raise RuntimeError(
@@ -143,10 +255,13 @@ class WebDavBackend(FilesystemServerBackend):
                 "Add 'wsgidav>=4.3' to your dependencies."
             ) from exc
 
+        self._provider = swappable_filesystem_provider_class()(
+            export_path, jail_folder=self._jail_root
+        )
         config = {
             "host": "0.0.0.0",
             "port": port,
-            "provider_mapping": {"/": FilesystemProvider(export_path, readonly=True)},
+            "provider_mapping": {"/": self._provider},
             "simple_dc": {"user_mapping": {"*": True}},
             "verbose": 0,
         }
@@ -171,6 +286,13 @@ class WebDavBackend(FilesystemServerBackend):
             except Exception as exc:
                 logger.warning(f"Error stopping WebDAV server: {exc}")
         logger.info("WebDAV backend stopped")
+
+    def swap(self, export_path: str) -> None:
+        """Serve ``export_path`` from the next request on (§11.6.2)."""
+        if self._provider is None:
+            raise RuntimeError("WebDAV backend is not started")
+        self._provider.swap(export_path)
+        logger.info(f"WebDAV backend now serves {export_path}")
 
 
 class VirtualNfsServer:
@@ -205,9 +327,17 @@ class VirtualNfsServer:
                 raise ValueError(f"Port {port} is not available")
             self.port = port
 
+        # The server's root directory. Each applied version is written into a
+        # fresh subdirectory, ``v<N>/``, and ``served_path`` is the current one
+        # (§11.6.1).
         self.export_path = Path(tempfile.mkdtemp(prefix=f"vnfs_{self.uuid}_"))
+        self.served_path: Optional[Path] = None
+        self._version = 0
+        self._apply_lock = threading.Lock()
         self.backend: FilesystemServerBackend = (
-            ShenanigaNFSBackend() if protocol == "nfs" else WebDavBackend()
+            ShenanigaNFSBackend()
+            if protocol == "nfs"
+            else WebDavBackend(jail_root=str(self.export_path))
         )
         self.running = False
 
@@ -248,21 +378,76 @@ class VirtualNfsServer:
         and the files written, so the digest is exactly what is served (§11.3).
         An empty ``skill`` serves an empty tree.
         """
+        from datetime import datetime, timezone
+
         from skillberry_store.tools.anthropic.exporter import (
             build_skill_files,
             tree_digest,
-            write_skill_files,
         )
 
         files = build_skill_files(skill, tools, snippets, tool_modules)
-        self.served_digest = tree_digest(files)
-        write_skill_files(files, str(self.export_path))
-        self.backend.start(str(self.export_path), self.port)
+        digest = tree_digest(files)
+        marker = version_marker(
+            self.skill_uuid_or_name,
+            (skill or {}).get("name"),
+            self.skill_uuid,
+            digest,
+            datetime.now(timezone.utc).isoformat(),
+        )
+        with self._apply_lock:
+            self.served_path = self._write_version(files, marker)
+            self.served_digest = digest
+        self.backend.start(str(self.served_path), self.port)
         self.running = True
         logger.info(
             f"VirtualNfsServer '{self.name}' started on port {self.port} "
-            f"({self.protocol}), export_path={self.export_path}"
+            f"({self.protocol}), served_path={self.served_path}"
         )
+
+    def _write_version(self, files: Dict[str, bytes], marker: Dict[str, Any]) -> Path:
+        """Write one version into a fresh ``v<N>/`` directory and return it."""
+        from skillberry_store.tools.anthropic.exporter import write_skill_files
+
+        self._version += 1
+        path = self.export_path / f"{VERSION_DIR_PREFIX}{self._version}"
+        write_skill_files(files, str(path))
+        (path / VERSION_MARKER).write_text(
+            json.dumps(marker, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+        return path
+
+    def apply(self, files: Dict[str, bytes], marker: Dict[str, Any]) -> Path:
+        """Serve a new version without restarting the server (§11.6.1).
+
+        Writes ``files`` and the marker into a fresh version directory, then
+        swaps the backend to it, so a reader sees the old tree or the new one in
+        full, never a half-written one. The previous directory is kept until
+        the next swap, so reads already in progress can finish; older ones are
+        deleted.
+
+        Returns:
+            The new ``served_path``.
+        """
+        with self._apply_lock:
+            path = self._write_version(files, marker)
+            previous = self.served_path
+            if self.running:
+                self.backend.swap(str(path))
+            self.served_path = path
+            self.served_digest = marker.get("content_digest")
+            self._prune(keep={path, previous})
+        logger.info(f"VirtualNfsServer '{self.name}' now serves {path}")
+        return path
+
+    def _prune(self, keep) -> None:
+        """Delete every version directory not in ``keep``."""
+        for entry in self.export_path.iterdir():
+            if (
+                entry.is_dir()
+                and entry.name.startswith(VERSION_DIR_PREFIX)
+                and entry not in keep
+            ):
+                shutil.rmtree(entry, ignore_errors=True)
 
     def stop(self) -> None:
         """Stop backend and clean up temp directory."""
@@ -273,21 +458,6 @@ class VirtualNfsServer:
         shutil.rmtree(self.export_path, ignore_errors=True)
         self.running = False
         logger.info(f"VirtualNfsServer '{self.name}' stopped")
-
-    def refresh(
-        self,
-        skill: Dict,
-        tools: List[Dict],
-        snippets: List[Dict],
-        tool_modules: Optional[Dict[str, str]] = None,
-    ) -> None:
-        """Regenerate files from updated skill without restarting the server."""
-        from skillberry_store.tools.anthropic.exporter import export_skill_to_directory
-
-        export_skill_to_directory(
-            skill, tools, snippets, str(self.export_path), tool_modules
-        )
-        logger.info(f"VirtualNfsServer '{self.name}' files refreshed")
 
     @property
     def served_uuid(self) -> Optional[str]:
@@ -303,4 +473,5 @@ class VirtualNfsServer:
             "description": self.description,
             "running": self.running,
             "export_path": str(self.export_path),
+            "served_path": str(self.served_path) if self.served_path else None,
         }

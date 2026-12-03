@@ -282,9 +282,14 @@ def _skill_version(handlers, name, description="Fill PDF forms"):
 
 
 def _exported(server) -> dict:
-    root = Path(server.export_path)
+    """The files the server serves, without the version marker."""
+    from skillberry_store.modules.vnfs_server import VERSION_MARKER
+
+    root = Path(server.served_path)
     return {
-        str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()
+        str(p.relative_to(root)): p.read_bytes()
+        for p in root.rglob("*")
+        if p.is_file() and p.name != VERSION_MARKER
     }
 
 
@@ -372,3 +377,200 @@ def test_load_servers_does_not_rewrite_an_unchanged_record(vnfs_env):
         VirtualNfsServerManager().cleanup_all_servers()
     write.assert_not_called()
     assert vnfs_env["vnfs"].read_dict(vnfs_uuid) == first
+
+
+# ── Version directories and swaps (docs/update-channel.md §11.6, stage 2) ──
+
+import json
+import threading as _threading
+import time
+
+
+def _tree(description: str, extra_file: bool = True) -> dict:
+    files = {"pdf/SKILL.md": f"---\nname: pdf\ndescription: {description}\n---\n".encode()}
+    if extra_file:
+        files["pdf/reference/guide.md"] = f"guide for {description}\n".encode()
+    return files
+
+
+@pytest.fixture()
+def dav_server(monkeypatch):
+    """A VirtualNfsServer whose WebDAV backend builds the real provider but
+    binds no socket, so the provider can be driven directly."""
+    from skillberry_store.modules.vnfs_server import (
+        VirtualNfsServer,
+        WebDavBackend,
+        swappable_filesystem_provider_class,
+    )
+
+    def fake_start(self, export_path, port):
+        self._provider = swappable_filesystem_provider_class()(
+            export_path, jail_folder=self._jail_root
+        )
+
+    monkeypatch.setattr(WebDavBackend, "start", fake_start)
+    monkeypatch.setattr(WebDavBackend, "stop", lambda self: None)
+    server = VirtualNfsServer(
+        name="s", skill_uuid=None, port=None, protocol="webdav", uuid="u-1"
+    )
+    server.skill_uuid_or_name = "pdf"
+    server.start({}, [], [], {})
+    yield server
+    server.stop()
+
+
+def _marker(digest="sha256:x"):
+    from skillberry_store.modules.vnfs_server import version_marker
+
+    return version_marker("pdf", "pdf", "11111111-1111-4111-8111-111111111111", digest, "t")
+
+
+def _read_tree(root: str) -> dict:
+    from skillberry_store.modules.vnfs_server import VERSION_MARKER
+
+    base = Path(root)
+    return {
+        str(p.relative_to(base)): p.read_bytes()
+        for p in base.rglob("*")
+        if p.is_file() and p.name != VERSION_MARKER
+    }
+
+
+def test_apply_serves_the_new_tree_through_the_provider(dav_server):
+    provider = dav_server.backend._provider
+    dav_server.apply(_tree("one"), _marker())
+    path = provider._loc_to_file_path("/pdf/SKILL.md")
+    assert path.startswith(str(dav_server.served_path))
+    assert b"one" in Path(path).read_bytes()
+    dav_server.apply(_tree("two"), _marker())
+    assert b"two" in Path(provider._loc_to_file_path("/pdf/SKILL.md")).read_bytes()
+
+
+def test_a_swap_is_atomic_a_reader_sees_the_old_or_new_tree_in_full(dav_server):
+    provider = dav_server.backend._provider
+    old, new = _tree("old"), _tree("new")
+    dav_server.apply(old, _marker())
+    seen, errors = [], []
+    stop = _threading.Event()
+
+    def reader():
+        while not stop.is_set():
+            try:
+                # One "request": resolve the root once, then read every file.
+                seen.append(_read_tree(provider._loc_to_file_path("/")))
+            except Exception as exc:  # pragma: no cover - reported below
+                errors.append(exc)
+
+    thread = _threading.Thread(target=reader)
+    thread.start()
+    try:
+        for i in range(40):
+            dav_server.apply(new if i % 2 == 0 else old, _marker())
+            time.sleep(0.005)
+    finally:
+        stop.set()
+        thread.join()
+    assert not errors
+    assert seen
+    assert all(tree in (old, new) for tree in seen)
+
+
+def test_files_removed_upstream_disappear(dav_server):
+    provider = dav_server.backend._provider
+    dav_server.apply(_tree("one", extra_file=True), _marker())
+    assert Path(provider._loc_to_file_path("/pdf/reference/guide.md")).exists()
+    dav_server.apply(_tree("two", extra_file=False), _marker())
+    assert not Path(provider._loc_to_file_path("/pdf/reference/guide.md")).exists()
+
+
+def test_the_previous_version_directory_is_kept_for_one_swap(dav_server):
+    first = dav_server.served_path
+    second = dav_server.apply(_tree("two"), _marker())
+    assert first.exists() and second.exists()
+    third = dav_server.apply(_tree("three"), _marker())
+    assert not first.exists()
+    assert second.exists() and third.exists()
+    versions = sorted(p.name for p in dav_server.export_path.iterdir())
+    assert versions == sorted([second.name, third.name])
+    # export_path keeps its meaning: the server root holding the versions.
+    assert third.parent == dav_server.export_path
+
+
+def test_the_marker_contents(dav_server):
+    from skillberry_store.modules.vnfs_server import VERSION_MARKER, version_marker
+
+    marker = version_marker(
+        "pdf", "pdf", "11111111-1111-4111-8111-111111111111", "sha256:abc", "2026-01-01"
+    )
+    path = dav_server.apply(_tree("one"), marker)
+    stored = json.loads((path / VERSION_MARKER).read_text())
+    assert stored == {
+        "skill_uuid_or_name": "pdf",
+        "skill_name": "pdf",
+        "skill_uuid": "11111111-1111-4111-8111-111111111111",
+        "content_digest": "sha256:abc",
+        "served_at": "2026-01-01",
+        "binding": "follow",
+    }
+    assert dav_server.served_digest == "sha256:abc"
+    # The marker sits at the version root, next to <skill-name>/.
+    assert sorted(p.name for p in path.iterdir()) == [VERSION_MARKER, "pdf"]
+
+
+def test_the_marker_binding():
+    from skillberry_store.modules.vnfs_server import version_marker
+
+    pinned = version_marker("11111111-1111-4111-8111-111111111111", "pdf", None, None, "t")
+    assert pinned["binding"] == "pinned"
+    assert version_marker(None, None, None, None, "t")["binding"] is None
+
+
+def test_the_marker_is_not_part_of_the_digest(dav_server):
+    """start() hashes the built files; the marker is written afterwards."""
+    from skillberry_store.tools.anthropic.exporter import tree_digest
+
+    assert dav_server.served_digest == tree_digest({})
+
+
+def test_the_provider_refuses_parent_segments_and_swaps_outside_its_jail(dav_server, tmp_path):
+    from wsgidav.dav_error import DAVError
+
+    provider = dav_server.backend._provider
+    dav_server.apply(_tree("one"), _marker())
+    with pytest.raises(DAVError):
+        provider._loc_to_file_path("/../v1/pdf/SKILL.md")
+    with pytest.raises(ValueError):
+        provider.swap(str(tmp_path))
+
+
+def test_wsgidav_resolves_root_folder_path_per_request(tmp_path):
+    """Pin test (§11.6.2): the swap relies on this wsgidav behaviour.
+
+    ``FilesystemProvider._loc_to_file_path`` must read ``root_folder_path`` on
+    every call, and check containment against ``root_folder_path_real``. If an
+    upgrade caches the root elsewhere, a swap would silently stop working.
+    """
+    from wsgidav.dav_error import DAVError
+    from wsgidav.fs_dav_provider import FilesystemProvider
+
+    jail = tmp_path / "jail"
+    (jail / "a").mkdir(parents=True)
+    (jail / "b").mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    provider = FilesystemProvider(str(jail / "a"), readonly=True, fs_opts={})
+    assert provider._loc_to_file_path("/x") == str(jail / "a" / "x")
+    provider.root_folder_path_real = str(jail.resolve())
+    provider.root_folder_path = str(jail / "b")
+    assert provider._loc_to_file_path("/x") == str(jail / "b" / "x")
+    provider.root_folder_path = str(outside)
+    with pytest.raises(DAVError):
+        provider._loc_to_file_path("/x")
+
+
+def test_nfs_swap_points_new_mounts_at_the_new_tree():
+    from skillberry_store.modules.vnfs_server import ShenanigaNFSBackend
+
+    backend = ShenanigaNFSBackend()
+    backend.swap("/tmp/v2")
+    assert backend._export_path == "/tmp/v2"

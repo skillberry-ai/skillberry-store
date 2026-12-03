@@ -289,6 +289,25 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   dependency, so deleting the latest version of a followed skill is allowed and
   acts as a rollback. See `docs/update-channel.md`.
 
+- **vNFS servers over WebDAV refresh themselves when their skill changes.** A
+  follower serves a new version of its skill as soon as it is created; deleting
+  the latest version rolls it back to the previous one, and deleting the last
+  version leaves it serving nothing with `follow_status: skill_not_found`. Both
+  followers and pinned servers pick up in-place edits of the version they serve,
+  including edits to its tools and snippets. The new tree is written to a fresh
+  directory and swapped in atomically, so a reader sees the old tree or the new one,
+  never a mix, and files removed upstream disappear. GET reports `served_path`, the
+  current version directory, and each version carries a `.sbs-version.json` marker
+  at the mount root naming the version it is.
+
+  A periodic sweep catches changes that emit no event (a restore, a purge, a
+  script): every `SBS_FOLLOW_RECONCILE_INTERVAL` seconds (default `60`, `0`
+  disables it), each server is checked against its skill, at the cost of one export
+  build when nothing changed. A Prometheus counter,
+  `sts_service_vnfs_reconcile_counter{result}`, counts the checks by outcome. NFS
+  mounts that already exist keep their version until the NFS refresh lands; new
+  NFS mounts see the current one.
+
 ### Breaking
 
 - **The sbs console script is gone from the Python SDK.**
@@ -518,6 +537,11 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   restarted with no tools. A vNFS server created with a skill name now exports the
   skill; it used to fail to start. `StoreAPI.start_vmcp` now delegates to the
   service instead of duplicating it.
+- **`PUT /tools/{uuid_or_name}/module` now counts as a change to the tool.** It
+  bumps the tool's `modified_at` and emits `content_updated:tool`, like
+  `PUT /tools/{uuid_or_name}`. The npx archive cache is keyed on `modified_at`, so
+  the npx index kept publishing the old digest after a module edit, and
+  `npx skills update` never delivered it.
 - **Editing a vNFS or vMCP server in the UI no longer leaks a server and its port.**
   The UI sends no `name` on update, and the update stored `name: null`; the
   running server was then registered under a key that the next update or delete

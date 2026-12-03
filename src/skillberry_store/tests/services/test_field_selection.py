@@ -437,6 +437,7 @@ def test_vnfs_narrow_shape():
         "_enhance",
         "running",
         "export_path",
+        "served_path",
         # The skill binding (docs/update-channel.md §11.1).
         "skill_uuid_or_name",
         "update_policy",

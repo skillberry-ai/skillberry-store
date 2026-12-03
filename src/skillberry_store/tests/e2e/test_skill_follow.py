@@ -5,6 +5,8 @@ docs/update-channel.md §10–§12. A server's skill reference,
 version (HEAD), a UUID pins that version.
 """
 
+import asyncio
+import time
 import uuid as uuidlib
 
 import httpx
@@ -245,3 +247,215 @@ async def test_deleting_a_followed_head_is_allowed_but_a_pinned_skill_is_protect
         finally:
             await _delete_server(client, kind, follower["uuid"])
             await _delete_server(client, kind, pinned["uuid"])
+
+
+# ── Stage 2: automatic refresh on vNFS over WebDAV (§11.4–§11.6) ──────
+#
+# Each check polls with a 10-second deadline, deliberately shorter than the
+# default sweep interval (60 s): these tests prove the *event* path. The sweep
+# is covered by unit tests.
+
+REFRESH_DEADLINE = 10.0
+
+
+async def _eventually(check, timeout: float = REFRESH_DEADLINE, interval: float = 0.2):
+    """Retry ``check`` (an async callable raising AssertionError) until it passes."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            return await check()
+        except AssertionError as exc:
+            if time.monotonic() > deadline:
+                raise AssertionError(f"not within {timeout:g}s: {exc}") from exc
+        await asyncio.sleep(interval)
+
+
+async def _webdav_get(client: httpx.AsyncClient, port: int, path: str) -> httpx.Response:
+    return await client.get(f"http://localhost:{port}/{path}")
+
+
+async def _create_tool(client: httpx.AsyncClient, name: str) -> str:
+    module = f"def {name}(x):\n    return x  # v1\n"
+    response = await client.post(
+        f"{BASE_URL}/tools/",
+        params={
+            "name": name,
+            "description": f"Tool {name}",
+            "programming_language": "python",
+            "packaging_format": "code",
+        },
+        files={"module": (f"{name}.py", module.encode(), "text/x-python")},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()["uuid"]
+
+
+async def _put_back(client: httpx.AsyncClient, kind: str, uuid: str, **changes) -> None:
+    """GET an object with every persisted field, change some, PUT it back."""
+    response = await client.get(f"{BASE_URL}/{kind}/{uuid}", params={"fields": "wide"})
+    assert response.status_code == 200, response.text
+    body = {**response.json(), **changes}
+    response = await client.put(f"{BASE_URL}/{kind}/{uuid}", json=body)
+    assert response.status_code == 200, response.text
+
+
+async def _new_vnfs(client: httpx.AsyncClient, reference: str) -> dict:
+    response = await _create_server(
+        client, "vnfs", name=_unique("vnfs_refresh"), skill_uuid_or_name=reference
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _serves(client, server, skill_name, text):
+    async def check():
+        response = await _webdav_get(client, server["port"], f"{skill_name}/SKILL.md")
+        assert response.status_code == 200, f"SKILL.md: {response.status_code}"
+        assert text in response.text, f"{text!r} not in SKILL.md"
+        return response.text
+
+    return check
+
+
+@pytest.mark.asyncio
+async def test_a_new_version_reaches_a_follower(run_sbs):
+    name = _unique("refresh_skill")
+    async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+        v1 = await _create_skill(client, name, "Version one")
+        follower = await _new_vnfs(client, name)
+        try:
+            await _serves(client, follower, name, "Version one")()
+            v2 = await _create_skill(client, name, "Version two")
+            await _eventually(_serves(client, follower, name, "Version two"))
+            server = await _get_server(client, "vnfs", follower["uuid"])
+            assert server["served_uuid"] == server["skill_uuid"] == v2 != v1
+            assert server["follow_status"] == "ok"
+            marker = await _webdav_get(client, follower["port"], ".sbs-version.json")
+            assert marker.status_code == 200
+            assert marker.json()["skill_uuid"] == v2
+            assert marker.json()["binding"] == "follow"
+            assert marker.json()["content_digest"] == server["served_digest"]
+        finally:
+            await _delete_server(client, "vnfs", follower["uuid"])
+
+
+@pytest.mark.asyncio
+async def test_an_in_place_edit_reaches_followers_and_pinned_servers(run_sbs):
+    name = _unique("inplace_skill")
+    async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+        v1 = await _create_skill(client, name, "Original text")
+        follower = await _new_vnfs(client, name)
+        pinned = await _new_vnfs(client, v1)
+        try:
+            await _put_back(client, "skills", name, description="Edited in place")
+            await _eventually(_serves(client, follower, name, "Edited in place"))
+            await _eventually(_serves(client, pinned, name, "Edited in place"))
+            for server in (follower, pinned):
+                record = await _get_server(client, "vnfs", server["uuid"])
+                assert record["served_uuid"] == v1
+        finally:
+            await _delete_server(client, "vnfs", follower["uuid"])
+            await _delete_server(client, "vnfs", pinned["uuid"])
+
+
+@pytest.mark.asyncio
+async def test_a_member_edit_reaches_a_follower(run_sbs):
+    name = _unique("member_skill")
+    tool = _unique("member_tool")
+    async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+        tool_uuid = await _create_tool(client, tool)
+        response = await client.post(
+            f"{BASE_URL}/skills/",
+            params={"name": name, "description": "Has a tool", "tool_uuids": [tool_uuid]},
+        )
+        assert response.status_code == 200, response.text
+        follower = await _new_vnfs(client, name)
+        port = follower["port"]
+        try:
+            response = await _webdav_get(client, port, f"{name}/scripts/{tool}.py")
+            assert response.status_code == 200 and "# v1" in response.text
+
+            # PUT /tools/{name}: a file: tag moves the tool's file in the tree.
+            await _put_back(client, "tools", tool, tags=["file:scripts/moved.py"])
+
+            async def moved():
+                response = await _webdav_get(client, port, f"{name}/scripts/moved.py")
+                assert response.status_code == 200, f"moved.py: {response.status_code}"
+                old = await _webdav_get(client, port, f"{name}/scripts/{tool}.py")
+                assert old.status_code == 404, f"old path still served: {old.status_code}"
+
+            await _eventually(moved)
+
+            # PUT /tools/{name}/module: the set_module path (D14).
+            new_module = f"def {tool}(x):\n    return x  # v2\n"
+            response = await client.put(
+                f"{BASE_URL}/tools/{tool}/module", json={"content": new_module}
+            )
+            assert response.status_code == 200, response.text
+
+            async def rewritten():
+                response = await _webdav_get(client, port, f"{name}/scripts/moved.py")
+                assert response.status_code == 200, f"moved.py: {response.status_code}"
+                assert "# v2" in response.text, "module edit not served"
+
+            await _eventually(rewritten)
+        finally:
+            await _delete_server(client, "vnfs", follower["uuid"])
+
+
+@pytest.mark.asyncio
+async def test_a_pinned_server_stays_pinned_on_a_new_version(run_sbs):
+    name = _unique("pinned_skill")
+    async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+        v1 = await _create_skill(client, name, "Version one")
+        pinned = await _new_vnfs(client, v1)
+        control = await _new_vnfs(client, name)  # proves the event was processed
+        try:
+            await _create_skill(client, name, "Version two")
+            await _eventually(_serves(client, control, name, "Version two"))
+            await _serves(client, pinned, name, "Version one")()
+            record = await _get_server(client, "vnfs", pinned["uuid"])
+            assert record["served_uuid"] == v1
+        finally:
+            await _delete_server(client, "vnfs", pinned["uuid"])
+            await _delete_server(client, "vnfs", control["uuid"])
+
+
+@pytest.mark.asyncio
+async def test_deleting_the_head_rolls_a_follower_back(run_sbs):
+    name = _unique("rollback_skill")
+    async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+        v1 = await _create_skill(client, name, "Version one")
+        v2 = await _create_skill(client, name, "Version two")
+        follower = await _new_vnfs(client, name)
+        try:
+            await _serves(client, follower, name, "Version two")()
+            response = await client.delete(f"{BASE_URL}/skills/{v2}")
+            assert response.status_code == 200, response.text
+            await _eventually(_serves(client, follower, name, "Version one"))
+            record = await _get_server(client, "vnfs", follower["uuid"])
+            assert record["served_uuid"] == v1
+        finally:
+            await _delete_server(client, "vnfs", follower["uuid"])
+
+
+@pytest.mark.asyncio
+async def test_deleting_the_last_version_serves_nothing(run_sbs):
+    name = _unique("gone_skill")
+    async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+        v1 = await _create_skill(client, name, "Only version")
+        follower = await _new_vnfs(client, name)
+        try:
+            response = await client.delete(f"{BASE_URL}/skills/{v1}")
+            assert response.status_code == 200, response.text
+
+            async def gone():
+                record = await _get_server(client, "vnfs", follower["uuid"])
+                assert record["follow_status"] == "skill_not_found", record["follow_status"]
+                assert record["served_uuid"] is None
+                response = await _webdav_get(client, follower["port"], f"{name}/SKILL.md")
+                assert response.status_code == 404, f"SKILL.md: {response.status_code}"
+
+            await _eventually(gone)
+        finally:
+            await _delete_server(client, "vnfs", follower["uuid"])

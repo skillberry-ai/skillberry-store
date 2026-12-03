@@ -1041,6 +1041,14 @@ the files and calls `apply`. `refresh()` is replaced by:
 single attribute assignment is atomic in CPython. A unit test asserts that the method still reads
 it, so a wsgidav upgrade that changes this fails loudly.
 
+wsgidav 4.4 (installed when stage 2 was built) also checks every resolved path against
+`root_folder_path_real`, captured once in `__init__`. Swapping only `root_folder_path` would then
+answer 403 to every request after a swap, and swapping both is two assignments, not one. The
+provider therefore pins `root_folder_path_real` to the server root (the *jail* that holds every
+version directory) and still swaps only `root_folder_path`. Because the jail also holds the previous
+version directory, a path with a `..` segment is refused, so a client cannot reach another version.
+The pin test covers both attributes.
+
 **NFS.** ShenanigaNFS calls the filesystem factory **once per mount**
 (`FileSystemManager.mount_fs_by_root`), so every mounted client holds its own `PathFS` snapshot:
 
@@ -1415,7 +1423,7 @@ stage 4 implements `notify`. Since stage 1 has no refresh, that only matters aft
     `mcp` 1.30.0 and `wsgidav` 4.4.1, newer than the 1.29.0 and 4.3.3 this design was checked
     against; stages 2 and 5 re-verify the internals they rely on.
 
-#### Stage 2: automatic refresh for vNFS over WebDAV
+#### Stage 2: automatic refresh for vNFS over WebDAV — done ("Refresh followed and in-place-edited skills on vNFS WebDAV servers")
 
 *Implements §11.4, §11.5 (`auto`), §11.6.1, the WebDAV half of §11.6.2, and §11.6.3.*
 
@@ -1464,6 +1472,22 @@ stage 4 implements `notify`. Since stage 1 has no refresh, that only matters aft
   - **rollback:** deleting the new HEAD makes the follower serve the previous version;
   - **gone:** deleting the last version gives `follow_status = skill_not_found` and an empty tree.
 - **Commit:** "Refresh followed and in-place-edited skills on vNFS WebDAV servers".
+- **Implementation notes:**
+  - `root_folder_path_real` (wsgidav 4.4): see §11.6.2.
+  - `register_follow_handlers(vnfs_service=…)` registers the vNFS venue only; vMCP joins in stage 5.
+    Registering again (a second `SBS` in one process, as the tests create) replaces the handlers
+    instead of adding a second set bound to stale services.
+  - The coordinator talks to a venue through three methods: `reconcile(uuid)`,
+    `follow_targets(names, served_uuids)` and `all_server_uuids()`. `VirtualNfsServerManager` gains
+    `find_servers`, `get_server_by_uuid`, `build_version` and `apply_version`; `build_version`
+    gathers through `_resolve_skill`, the same path a startup build uses.
+  - `reconcile` of a server whose runtime is not running is a `noop`: there is nothing to swap, and
+    `start` builds from the current target anyway. A missing reference returns `not_found` on every
+    pass, but swaps only when the served state actually differs.
+  - `set_module` now takes the tool's write lock (it held a read lock while writing).
+  - `served_path` is a runtime field like `export_path`. `VnfsService.get` writes both into the
+    cached record (pre-existing behaviour), so the admin backup strips `served_path` too, and the
+    backup/restore e2e test treats it as runtime-only.
 
 #### Stage 3: live refresh over NFS
 
