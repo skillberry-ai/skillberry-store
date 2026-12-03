@@ -144,6 +144,48 @@ def surface_digest(
     return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+class FastMCPInternalsError(RuntimeError):
+    """FastMCP no longer exposes what :meth:`VirtualMcpServer.replace_surface`
+    relies on; the caller falls back to restarting the server on its port."""
+
+
+# The only two touch points into FastMCP's internals (docs/update-channel.md
+# §11.7.1). FastMCP (mcp 1.29-1.30) answers tools/list and prompts/list from its
+# ToolManager and PromptManager on every request, so changing them changes what
+# the next list call returns. A unit test pins both against the installed mcp.
+
+
+def fastmcp_replace_tools(mcp: Any, handlers: List[Tuple[Callable, Any]]) -> None:
+    """Replace every tool on ``mcp`` with ``handlers`` (``[(fn, tool), ...]``).
+
+    Uses ``ToolManager.remove_tool`` / ``add_tool``. ``add_tool`` keeps an
+    existing tool of the same name rather than replacing it, so every tool is
+    removed first. Run on the server's own loop, so no list call interleaves.
+    """
+    manager = getattr(mcp, "_tool_manager", None)
+    if manager is None or not all(
+        callable(getattr(manager, attr, None))
+        for attr in ("list_tools", "remove_tool", "add_tool")
+    ):
+        raise FastMCPInternalsError("FastMCP._tool_manager is not usable")
+    for tool in list(manager.list_tools()):
+        manager.remove_tool(tool.name)
+    for fn, tool in handlers:
+        manager.add_tool(fn, name=tool.name, description=tool.description)
+
+
+def fastmcp_replace_prompts(mcp: Any, prompts: List[Any]) -> None:
+    """Replace every prompt on ``mcp``, in one assignment of the mapping."""
+    manager = getattr(mcp, "_prompt_manager", None)
+    if manager is None or not isinstance(getattr(manager, "_prompts", None), dict):
+        raise FastMCPInternalsError("FastMCP._prompt_manager._prompts is not usable")
+    manager._prompts = {prompt.name: prompt for prompt in prompts}
+
+
+# How long replace_surface waits for the swap on the server's loop.
+SURFACE_SWAP_TIMEOUT_SECONDS = 30
+
+
 class ToolSource(Protocol):
     """Where a server gets its tools' manifests, and how it runs them.
 
@@ -503,6 +545,63 @@ class VirtualMcpServer:
         """:func:`surface_digest` of what these UUIDs (default: this server) serve."""
         return surface_digest(*self.gather_surface(tool_uuids, snippet_uuids))
 
+    def replace_surface(self, tool_uuids: List[str], snippet_uuids: List[str]) -> None:
+        """Serve these tools and prompts from now on, in place (§11.7.1).
+
+        No restart and no port rebinding, so connected clients keep their
+        session and their next list call returns the new surface.
+
+        - The new manifests are loaded into a **new** dict, which is then
+          rebound. ``invoke_tool`` reads the manifest once per call, so a call
+          already running finishes on the old manifest.
+        - FastMCP's registrations are replaced on the server's own loop, or
+          directly when the server has no transport (in-process mode).
+
+        Raises:
+            FastMCPInternalsError: FastMCP's internals moved (after an
+                upgrade); the manager then restarts the server on its port.
+        """
+        manifests = self._read_manifests(list(tool_uuids))
+        mcp_tools = []
+        for tool_name, tool_dict in manifests.items():
+            try:
+                mcp_tools.append(self.tool_dict_to_mcp_tool(tool_dict))
+            except Exception as e:
+                logging.warning(f"Failed to convert tool '{tool_name}': {e}")
+        snippets = self._read_snippets(list(snippet_uuids))
+        handlers = self._build_tool_handlers(mcp_tools) if self.mcp is not None else []
+        prompts = self._build_prompts(snippets) if self.mcp is not None else []
+
+        def _apply() -> None:
+            if self.mcp is not None:
+                fastmcp_replace_tools(self.mcp, handlers)
+                fastmcp_replace_prompts(self.mcp, prompts)
+            self._tool_manifests = manifests
+            self.tool_uuids = list(tool_uuids)
+            self.snippet_uuids = list(snippet_uuids)
+
+        loop = getattr(self, "_loop", None)
+        if self.mcp is not None and loop is not None and loop.is_running():
+            import concurrent.futures
+
+            done: concurrent.futures.Future = concurrent.futures.Future()
+
+            def _run() -> None:
+                try:
+                    _apply()
+                    done.set_result(None)
+                except BaseException as exc:  # surfaced to the caller below
+                    done.set_exception(exc)
+
+            loop.call_soon_threadsafe(_run)
+            done.result(timeout=SURFACE_SWAP_TIMEOUT_SECONDS)
+        else:
+            _apply()
+        logger.info(
+            f"VirtualMcpServer '{self.name}' now serves {len(manifests)} tool(s) "
+            f"and {len(prompts) if self.mcp is not None else len(snippets)} prompt(s)"
+        )
+
     def tool_names(self) -> List[str]:
         """Names of the tools this server serves, as registered."""
         return list(self._tool_manifests.keys())
@@ -556,11 +655,25 @@ class VirtualMcpServer:
         logger.debug("Returning %d snippet(s)", len(snippets))
         return snippets
 
-    def _register_tools(self):
+    def _register_tools(self, tools: Optional[List[Any]] = None):
         """
         Register tools with the FastMCP server.
+
+        Args:
+            tools: ``mcp.types.Tool`` objects to register; defaults to this
+                server's tools. ``replace_surface`` builds its handlers through
+                the same :meth:`_build_tool_handlers`, so a swapped-in tool
+                behaves exactly like one registered at construction.
         """
-        tools = self.list_tools()
+        if tools is None:
+            tools = self.list_tools()
+        for handler, tool in self._build_tool_handlers(tools):
+            # Use FastMCP's add_tool method
+            self.mcp.add_tool(handler, name=tool.name, description=tool.description)
+
+    def _build_tool_handlers(self, tools: List[Any]) -> List[Tuple[Callable, Any]]:
+        """Build the MCP handler for each tool: ``[(handler, tool), ...]``."""
+        built: List[Tuple[Callable, Any]] = []
         for tool in tools:
             # Create a dynamic function with the correct signature based on the tool's parameters
             def make_handler(tool_name, tool_schema):
@@ -712,17 +825,29 @@ class VirtualMcpServer:
                 return handler
 
             handler = make_handler(tool.name, tool.__dict__)
+            built.append((handler, tool))
+        return built
 
-            # Use FastMCP's add_tool method
-            self.mcp.add_tool(handler, name=tool.name, description=tool.description)
-
-    def _register_prompts(self):
+    def _register_prompts(self, snippets: Optional[List[dict]] = None):
         """
         Register snippets as prompts with the FastMCP server.
 
-        Uses the @prompt decorator pattern to register each snippet as an MCP prompt.
+        Args:
+            snippets: snippet dicts to register; defaults to this server's
+                snippets. Built through :meth:`_build_prompts`, shared with
+                ``replace_surface``.
         """
-        snippets = self.list_snippets()
+        if snippets is None:
+            snippets = self.list_snippets()
+        for prompt in self._build_prompts(snippets):
+            self.mcp.add_prompt(prompt)
+            logging.info(f"Registered prompt '{prompt.name}' with MCP server")
+
+    def _build_prompts(self, snippets: List[dict]) -> List[Any]:
+        """Build an MCP ``Prompt`` for each servable snippet."""
+        from mcp.server.fastmcp.prompts import Prompt
+
+        built: List[Any] = []
         for snippet in snippets:
             try:
                 snippet_name = snippet.get("name")
@@ -743,23 +868,25 @@ class VirtualMcpServer:
                     )
                     continue
 
-                # Create a prompt function with proper closure
+                # Create a prompt function with proper closure. This is what
+                # FastMCP's @prompt decorator does, minus the registration.
                 def make_prompt_func(name, desc, content):
-                    # Use the @prompt decorator from FastMCP
-                    @self.mcp.prompt(name=name, description=desc)
                     def prompt_func():
                         """Returns the snippet content as a prompt."""
                         return content
 
-                    return prompt_func
+                    return Prompt.from_function(
+                        prompt_func, name=name, description=desc
+                    )
 
-                # Register the prompt
-                make_prompt_func(snippet_name, snippet_description, snippet_content)
-                logging.info(f"Registered prompt '{snippet_name}' with MCP server")
+                built.append(
+                    make_prompt_func(snippet_name, snippet_description, snippet_content)
+                )
             except Exception as e:
                 logging.error(
                     f"Failed to register prompt for snippet {snippet.get('name', 'unknown')}: {e}"
                 )
+        return built
 
     async def invoke_tool(self, tool_name: str, parameters: dict, env_id: str):
         """

@@ -345,3 +345,220 @@ def test_update_without_a_name_keeps_the_stored_name(follow_env):
     assert removed == [("f", uuid), ("f", uuid)]
     added = [c.kwargs["name"] for c in svc.server_manager.add_server.call_args_list]
     assert added == ["f", "f", "f"]
+
+
+# ── reconcile, swap and notify (docs/update-channel.md §11.5, §11.7, stage 5) ──
+
+
+@pytest.fixture()
+def live_env(tmp_path, monkeypatch):
+    """A real VmcpService over real handlers and a real manager; FastMCP is
+    real, but no port is bound and no uvicorn thread is started."""
+    import asyncio
+
+    from skillberry_store.modules import vmcp_server as vmcp_mod
+    from skillberry_store.modules import vmcp_server_manager as mgr_mod
+    from skillberry_store.modules.vmcp_server import VirtualMcpServer
+    from skillberry_store.modules.vmcp_server_manager import VirtualMcpServerManager
+
+    handlers = {
+        t: ObjectHandler(str(tmp_path / t), t) for t in ("skill", "tool", "snippet", "vmcp")
+    }
+    monkeypatch.setattr(mgr_mod, "get_object_handler", lambda t: handlers[t])
+    monkeypatch.setattr(vmcp_mod, "get_object_handler", lambda t: handlers[t])
+    monkeypatch.setattr(mgr_mod, "get_vmcp_directory", lambda: str(tmp_path / "vmcp"))
+    monkeypatch.setattr(VirtualMcpServer, "_start_server", lambda self: None)
+    monkeypatch.setattr(VirtualMcpServer, "stop", lambda self: None)
+    skill_service = MagicMock()
+    skill_service.handler = handlers["skill"]
+    skill_service.get.side_effect = lambda u: handlers["skill"].read_dict(u)
+    monkeypatch.setattr(
+        "skillberry_store.services.registry.get_service", lambda _t: skill_service
+    )
+    manager = VirtualMcpServerManager()
+    svc = VmcpService(handlers["vmcp"], manager)
+
+    def listed(uuid):
+        runtime = manager.get_server_by_uuid(uuid)
+        tools = asyncio.run(runtime.mcp.list_tools())
+        return {t.name: t.description for t in tools}
+
+    yield svc, handlers, listed
+    manager.cleanup_all_servers()
+
+
+def _tool(handlers, name, description="Tool"):
+    uuid = str(_uuidlib.uuid4())
+    handlers["tool"].write_dict(
+        uuid,
+        {
+            "uuid": uuid,
+            "name": name,
+            "description": description,
+            "params": {"type": "object", "properties": {}},
+            "module_name": f"{name}.py",
+        },
+    )
+    handlers["tool"].write_file(uuid, f"{name}.py", f"def {name}():\n    return 1\n")
+    return uuid
+
+
+def _skill(handlers, name, tools, description="Skill"):
+    uuid = str(_uuidlib.uuid4())
+    skills = handlers["skill"]
+    skills.write_dict(
+        uuid,
+        {
+            "uuid": uuid,
+            "name": name,
+            "description": description,
+            "parent": skills.get_cache_parent_for_head(uuid, name),
+            "tool_uuids": tools,
+            "snippet_uuids": [],
+        },
+    )
+    skills.update_cache(uuid, new_name=name)
+    return uuid
+
+
+def test_reconcile_is_a_noop_for_an_unchanged_surface(live_env):
+    svc, handlers, listed = live_env
+    _skill(handlers, "pdf", [_tool(handlers, "fill")])
+    uuid = svc.create({"name": "f", "skill_uuid_or_name": "pdf"})["uuid"]
+    before = dict(handlers["vmcp"].read_dict(uuid))
+    assert svc.reconcile(uuid) == "noop"
+    assert handlers["vmcp"].read_dict(uuid) == before
+
+
+def test_a_new_version_with_an_extra_tool_is_swapped_in(live_env):
+    svc, handlers, listed = live_env
+    fill = _tool(handlers, "fill")
+    _skill(handlers, "pdf", [fill])
+    uuid = svc.create({"name": "f", "skill_uuid_or_name": "pdf"})["uuid"]
+    runtime = svc.server_manager.get_server_by_uuid(uuid)
+    port = runtime.port
+    assert set(listed(uuid)) == {"fill"}
+    v2 = _skill(handlers, "pdf", [fill, _tool(handlers, "sign")])
+    assert svc.reconcile(uuid) == "applied"
+    assert set(listed(uuid)) == {"fill", "sign"}
+    assert svc.server_manager.get_server_by_uuid(uuid) is runtime  # no restart
+    assert runtime.port == port
+    stored = handlers["vmcp"].read_dict(uuid)
+    assert stored["served_uuid"] == stored["skill_uuid"] == v2
+
+
+def test_an_in_place_tool_edit_is_swapped_in(live_env):
+    svc, handlers, listed = live_env
+    fill = _tool(handlers, "fill", "Fill a form")
+    _skill(handlers, "pdf", [fill])
+    uuid = svc.create({"name": "f", "skill_uuid_or_name": "pdf"})["uuid"]
+    record = dict(handlers["tool"].read_dict(fill))
+    handlers["tool"].write_dict(fill, {**record, "description": "Fill a PDF form"})
+    assert svc.reconcile(uuid) == "applied"
+    assert listed(uuid) == {"fill": "Fill a PDF form"}
+
+
+def test_an_instruction_only_change_leaves_the_surface_alone(live_env):
+    """§11.7.3: vMCP serves tools and prompts, not SKILL.md."""
+    svc, handlers, listed = live_env
+    fill = _tool(handlers, "fill")
+    v1 = _skill(handlers, "pdf", [fill], description="One")
+    uuid = svc.create({"name": "p", "skill_uuid_or_name": v1})["uuid"]
+    record = dict(handlers["skill"].read_dict(v1))
+    handlers["skill"].write_dict(v1, {**record, "description": "Two"})
+    assert svc.reconcile(uuid) == "noop"
+
+
+def test_a_deleted_name_serves_nothing(live_env):
+    svc, handlers, listed = live_env
+    v1 = _skill(handlers, "pdf", [_tool(handlers, "fill")])
+    uuid = svc.create({"name": "f", "skill_uuid_or_name": "pdf"})["uuid"]
+    handlers["skill"].update_cache(v1, new_name=None, old_name="pdf", old_parent=None)
+    handlers["skill"].delete_object(v1)
+    assert svc.reconcile(uuid) == "not_found"
+    assert listed(uuid) == {}
+    assert handlers["vmcp"].read_dict(uuid)["follow_status"] == "skill_not_found"
+
+
+def test_notify_sets_pending_and_apply_update_swaps(live_env):
+    svc, handlers, listed = live_env
+    fill = _tool(handlers, "fill")
+    v1 = _skill(handlers, "pdf", [fill])
+    uuid = svc.create(
+        {"name": "f", "skill_uuid_or_name": "pdf", "update_policy": "notify"}
+    )["uuid"]
+    v2 = _skill(handlers, "pdf", [fill, _tool(handlers, "sign")])
+    assert svc.reconcile(uuid) == "pending"
+    stored = handlers["vmcp"].read_dict(uuid)
+    assert stored["served_uuid"] == v1 and stored["pending_uuid"] == v2
+    assert set(listed(uuid)) == {"fill"}
+    result = svc.apply_update(uuid)
+    assert result["applied"] is True and result["served_uuid"] == v2
+    assert set(listed(uuid)) == {"fill", "sign"}
+    assert handlers["vmcp"].read_dict(uuid)["pending_uuid"] is None
+    assert svc.apply_update(uuid)["applied"] is False
+
+
+def test_removal_of_the_served_version_overrides_notify(live_env):
+    svc, handlers, listed = live_env
+    fill = _tool(handlers, "fill")
+    v1 = _skill(handlers, "pdf", [fill])
+    v2 = _skill(handlers, "pdf", [fill, _tool(handlers, "sign")])
+    uuid = svc.create(
+        {"name": "f", "skill_uuid_or_name": "pdf", "update_policy": "notify"}
+    )["uuid"]
+    handlers["skill"].update_cache(v2, new_name=None, old_name="pdf", old_parent=v1)
+    handlers["skill"].delete_object(v2)
+    assert svc.reconcile(uuid) == "applied"
+    assert handlers["vmcp"].read_dict(uuid)["served_uuid"] == v1
+    assert set(listed(uuid)) == {"fill"}
+
+
+def test_restart_under_notify_serves_the_served_uuid(live_env):
+    from skillberry_store.modules.vmcp_server_manager import VirtualMcpServerManager
+
+    svc, handlers, _ = live_env
+    fill = _tool(handlers, "fill")
+    v1 = _skill(handlers, "pdf", [fill])
+    uuid = svc.create(
+        {"name": "f", "skill_uuid_or_name": "pdf", "update_policy": "notify"}
+    )["uuid"]
+    v2 = _skill(handlers, "pdf", [fill, _tool(handlers, "sign")])
+    svc.server_manager.cleanup_all_servers()
+    manager = VirtualMcpServerManager()
+    try:
+        runtime = manager.get_server_by_uuid(uuid)
+        assert runtime.served_uuid == v1
+        assert runtime.tool_uuids == [fill]
+        stored = handlers["vmcp"].read_dict(uuid)
+        assert stored["served_uuid"] == v1 and stored["pending_uuid"] == v2
+    finally:
+        manager.cleanup_all_servers()
+
+
+def test_a_put_under_notify_keeps_pending_and_a_new_reference_applies(live_env):
+    svc, handlers, _ = live_env
+    fill = _tool(handlers, "fill")
+    v1 = _skill(handlers, "pdf", [fill])
+    uuid = svc.create(
+        {"name": "f", "skill_uuid_or_name": "pdf", "update_policy": "notify"}
+    )["uuid"]
+    v2 = _skill(handlers, "pdf", [fill, _tool(handlers, "sign")])
+    svc.reconcile(uuid)
+    svc.update(uuid, {"description": "edited"})
+    stored = handlers["vmcp"].read_dict(uuid)
+    assert stored["served_uuid"] == v1 and stored["pending_uuid"] == v2
+    other = _skill(handlers, "docx", [fill])
+    svc.update(uuid, {"skill_uuid_or_name": "docx"})
+    stored = handlers["vmcp"].read_dict(uuid)
+    assert stored["served_uuid"] == other and stored["pending_uuid"] is None
+
+
+def test_vmcp_follow_targets_and_all_server_uuids(live_env):
+    svc, handlers, _ = live_env
+    v1 = _skill(handlers, "pdf", [_tool(handlers, "fill")])
+    f = svc.create({"name": "f", "skill_uuid_or_name": "pdf"})["uuid"]
+    p = svc.create({"name": "p", "skill_uuid_or_name": v1})["uuid"]
+    assert svc.follow_targets({"pdf"}, set()) == [f]
+    assert sorted(svc.follow_targets(set(), {v1})) == sorted([f, p])
+    assert sorted(svc.all_server_uuids()) == sorted([f, p])

@@ -14,9 +14,12 @@ from skillberry_store.modules.skill_binding import (
     merge_skill_reference,
     migrate_legacy_record,
     pinned_skill_uuid,
+    record_restart_state,
     record_served_state,
     resolve_binding,
+    restart_served_uuid,
     skill_reference,
+    update_policy,
 )
 from skillberry_store.schemas.skill_binding import DEFAULT_UPDATE_POLICY
 from skillberry_store.utils.utils import generate_or_validate_uuid
@@ -49,6 +52,11 @@ start_vmcp_counter = Counter(
 )
 search_vmcp_counter = Counter(
     f"{prom_prefix}search_vmcp_counter", "Count number of vmcp search operations"
+)
+reconcile_vmcp_counter = Counter(
+    f"{prom_prefix}reconcile_counter",
+    "vMCP skill-follow reconciles, by result (docs/update-channel.md §11.5)",
+    ["result"],
 )
 
 
@@ -176,6 +184,33 @@ class VmcpService:
         if served_uuid is None and must_exist:
             raise KeyError(f"Skill '{ref}' not found")
         return served_uuid
+
+    def _restart_served_uuid(self, record: Dict[str, Any]) -> Optional[str]:
+        """The version a restarted server builds from (§11.5 restart rule)."""
+        if not skill_reference(record):
+            return None
+        return restart_served_uuid(record, _skills_handler())
+
+    def _record_restart(
+        self, record: Dict[str, Any], served_uuid: Optional[str], server: Any, now: str
+    ) -> bool:
+        """Record what a (re)started ``server`` serves and what is pending.
+
+        The target's digest is gathered only when the target differs from what
+        was built, which happens only under ``notify``.
+        """
+        target = (
+            resolve_binding(record, _skills_handler())
+            if skill_reference(record)
+            else None
+        )
+        if target == served_uuid:
+            target_digest = server.served_digest
+        else:
+            target_digest = server.compute_surface_digest(*self._skill_members(target))
+        return record_restart_state(
+            record, served_uuid, server.served_digest, target, target_digest, now
+        )
 
     @staticmethod
     def _register_dependent(record: Dict[str, Any]) -> None:
@@ -576,10 +611,16 @@ class VmcpService:
                     or DEFAULT_UPDATE_POLICY
                 )
                 reference_changed = skill_reference(data) != skill_reference(existing)
-                served_uuid = self._resolve_served_uuid(
-                    data, must_exist=reference_changed
-                )
                 carry_over_state(existing, data)
+                if reference_changed:
+                    # A new reference is an explicit choice by the caller: it is
+                    # applied at once, whatever the policy (§11.5).
+                    served_uuid = self._resolve_served_uuid(data, must_exist=True)
+                else:
+                    # Otherwise an update is a restart: under notify it keeps
+                    # serving the current version, and a pending change stays
+                    # pending.
+                    served_uuid = self._restart_served_uuid(data)
                 now = datetime.now(timezone.utc).isoformat()
                 data["modified_at"] = now
                 if not data.get("uuid"):
@@ -613,7 +654,7 @@ class VmcpService:
                     update_policy=data["update_policy"],
                 )
                 data["port"] = server.port
-                record_served_state(data, served_uuid, server.served_digest, now)
+                self._record_restart(data, served_uuid, server, now)
                 from skillberry_store.services.registry import get_service
                 get_service("skill").remove_dependent("vmcp", uuid)
                 self.handler.write_dict(data["uuid"] or "", data)
@@ -676,9 +717,10 @@ class VmcpService:
                 except Exception:
                     pass
                 migrated = migrate_legacy_record(vmcp_data)
-                # The restart rule (§11.5): a reference that no longer resolves
-                # serves nothing and reports skill_not_found (R4).
-                served_uuid = self._resolve_served_uuid(vmcp_data, must_exist=False)
+                # The restart rule (§11.5): under notify, keep serving the
+                # current version; a reference that no longer resolves serves
+                # nothing and reports skill_not_found (R4).
+                served_uuid = self._restart_served_uuid(vmcp_data)
                 tool_uuids, snippet_uuids = self._skill_members(served_uuid)
                 server = self.server_manager.add_server(
                     name=server_name,
@@ -693,12 +735,7 @@ class VmcpService:
                     update_policy=vmcp_data.get("update_policy"),
                 )
                 now = datetime.now(timezone.utc).isoformat()
-                if (
-                    record_served_state(
-                        vmcp_data, served_uuid, server.served_digest, now
-                    )
-                    or migrated
-                ):
+                if self._record_restart(vmcp_data, served_uuid, server, now) or migrated:
                     self.handler.write_dict(vmcp_uuid, vmcp_data)
                 logger.info(f"VMCP server '{server_name}' started on port {server.port}")
                 return server, False
@@ -707,6 +744,149 @@ class VmcpService:
         except Exception as e:
             logger.error(f"Error starting vmcp server '{uuid_or_name}': {e}")
             raise
+
+    # ------------------------------------------------------------------
+    # Skill follow (docs/update-channel.md §11.4, §11.5, §11.7)
+    # ------------------------------------------------------------------
+
+    def follow_targets(self, names, served_uuids) -> List[str]:
+        """UUIDs of the servers that follow one of ``names`` or serve one of
+        ``served_uuids`` (the :class:`FollowVenue` hook)."""
+        return [
+            s.vmcp_uuid
+            for s in self.server_manager.find_servers(names, served_uuids)
+            if getattr(s, "vmcp_uuid", None)
+        ]
+
+    def all_server_uuids(self) -> List[str]:
+        """UUIDs of every runtime server, for the periodic sweep."""
+        return [
+            s.vmcp_uuid
+            for s in self.server_manager.all_servers()
+            if getattr(s, "vmcp_uuid", None)
+        ]
+
+    def reconcile(self, uuid: str) -> str:
+        """Bring one running server up to date with its skill reference (§11.5).
+
+        The vMCP twin of ``VnfsService.reconcile``: compares the surface digest
+        (the tools and prompts the server would serve) with ``served_digest``,
+        and swaps the tools and prompts in place on a difference, or records it
+        as pending under ``notify``. A version that changes only the skill's
+        instructions leaves the surface unchanged, which is correct: nothing
+        vMCP serves changed (§11.7.3).
+
+        Returns:
+            One of ``applied``, ``pending``, ``noop``, ``not_found``, ``error``.
+        """
+        return self._reconcile(uuid, force=False)[0]
+
+    def apply_update(self, uuid_or_name: str) -> Dict[str, Any]:
+        """Apply what the server's skill reference resolves to now (§11.8).
+
+        Returns:
+            ``{applied, served_uuid, served_digest, follow_status}``.
+
+        Raises:
+            KeyError: If the vMCP server is not found.
+        """
+        uuid = self._resolve_uuid(uuid_or_name)
+        _, applied, record = self._reconcile(uuid, force=True)
+        return {
+            "applied": applied,
+            "served_uuid": record.get("served_uuid"),
+            "served_digest": record.get("served_digest"),
+            "follow_status": record.get("follow_status"),
+        }
+
+    def _reconcile(
+        self, uuid: str, force: bool
+    ) -> Tuple[str, bool, Dict[str, Any]]:
+        """:meth:`reconcile`; ``force`` applies whatever the policy.
+
+        Returns:
+            ``(result, applied, record)``.
+        """
+        result = "error"
+        try:
+            with self.handler.write_lock(uuid):
+                try:
+                    record = dict(self.handler.read_dict(uuid))
+                except Exception:
+                    if force:
+                        raise KeyError(f"VMCP server '{uuid}' not found")
+                    result = "noop"  # deleted meanwhile
+                    return result, False, {}
+                runtime = self.server_manager.get_server_by_uuid(uuid)
+                if runtime is None:
+                    result = "noop"  # nothing is served, so nothing to refresh
+                    return result, False, record
+                migrated = migrate_legacy_record(record)
+                if not skill_reference(record):
+                    result = "noop"
+                    return result, False, record
+                skills = _skills_handler()
+                target = resolve_binding(record, skills)
+                tool_uuids, snippet_uuids = self._skill_members(target)
+                digest = runtime.compute_surface_digest(tool_uuids, snippet_uuids)
+                now = datetime.now(timezone.utc).isoformat()
+                served_uuid = record.get("served_uuid")
+                unchanged = (target, digest) == (
+                    served_uuid,
+                    record.get("served_digest"),
+                ) and digest == runtime.served_digest
+                if unchanged:
+                    if record_served_state(record, target, digest, now) or migrated:
+                        self.handler.write_dict(uuid, record)
+                    result = "noop" if target else "not_found"
+                    return result, False, record
+                served_gone = served_uuid is not None and not skills.object_exists(
+                    served_uuid
+                )
+                if (
+                    force
+                    or target is None  # R4: nothing to serve, whatever the policy
+                    or update_policy(record) != "notify"
+                    or served_uuid is None  # first build
+                    or served_gone  # R4: the served version was deleted
+                ):
+                    self.server_manager.apply_surface(
+                        runtime, target, tool_uuids, snippet_uuids, digest
+                    )
+                    record_served_state(record, target, digest, now)
+                    self.handler.write_dict(uuid, record)
+                    result = "applied" if target else "not_found"
+                    logger.info(
+                        f"VMCP server '{record.get('name')}' now serves "
+                        f"{target or 'nothing'} ({digest})"
+                    )
+                    return result, True, record
+                if (record.get("pending_uuid"), record.get("pending_digest")) != (
+                    target,
+                    digest,
+                ):
+                    record["pending_uuid"] = target
+                    record["pending_digest"] = digest
+                    self.handler.write_dict(uuid, record)
+                    result = "pending"
+                    logger.info(
+                        f"VMCP server '{record.get('name')}' has an update pending: "
+                        f"{target} ({digest}); apply it with apply-update"
+                    )
+                    return result, False, record
+                if migrated:
+                    self.handler.write_dict(uuid, record)
+                result = "noop"
+                return result, False, record
+        except KeyError:
+            result = "noop"
+            raise
+        except Exception as e:
+            result = "error"
+            logger.error(f"Error reconciling vmcp server '{uuid}': {e}")
+            raise
+        finally:
+            reconcile_vmcp_counter.labels(result=result).inc()
 
     def delete(self, uuid_or_name: str) -> None:
         """Delete a VMCP server and stop its runtime process.

@@ -320,7 +320,9 @@ class SBS(FastAPI):
         # always run.
         from skillberry_store.modules.skill_follow import register_follow_handlers
 
-        self.state.skill_follow = register_follow_handlers(vnfs_service=vnfs_service)
+        self.state.skill_follow = register_follow_handlers(
+            vnfs_service=vnfs_service, vmcp_service=vmcp_service
+        )
 
         from skillberry_store.services.admin_service import AdminService
 

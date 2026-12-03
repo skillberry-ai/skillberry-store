@@ -320,6 +320,19 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   server is down, its old content no longer exists, so a restart serves the current
   content and logs a warning.
 
+  **vMCP servers follow their skill the same way**, with the same `notify` policy
+  and `POST /vmcp_servers/{uuid_or_name}/apply-update`
+  (`sbs apply-vmcp-server-update`). A change to the served tools or prompts (a new
+  version, or an in-place edit of the skill, a tool or a snippet) is swapped in
+  inside the running server: no restart, the port is kept, connected MCP sessions
+  stay usable, and their next `tools/list` or `prompts/list` returns the new
+  surface. A tool call already running finishes on the version it started with. A
+  version that changes only the skill's instructions does not touch a vMCP, which
+  serves tools and prompts but not `SKILL.md`. The Prometheus counter is
+  `sts_service_vmcp_reconcile_counter{result}`. Under `notify`, the tool list and
+  manifests are held back but tool code is not: an in-place module edit runs at
+  once, because execution reads the module when the tool is called.
+
   **NFS servers refresh mounted clients in place**, without restarting the server:
   every existing mount is updated and new mounts see the current version. A client
   holding a handle to a file that was removed gets a stale-handle error, never a

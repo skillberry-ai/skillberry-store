@@ -357,6 +357,41 @@ def register_vmcp_api(
                 status_code=500, detail=f"Error starting vmcp server: {str(e)}"
             )
 
+    @requires("vmcp_servers", "update")
+    @app.post(
+        "/vmcp_servers/{uuid_or_name}/apply-update",
+        tags=[tags],
+        openapi_extra={"x-cli-name": "apply-vmcp-server-update", "x-mcp-tool": True},
+    )
+    def apply_vmcp_server_update(uuid_or_name: str):
+        """Apply the latest version of the server's skill now.
+
+        For a server with ``update_policy=notify``, a detected change waits as
+        pending (``pending_uuid``) until this is called. It applies what the
+        skill reference resolves to now, swapping the served tools and prompts
+        in place: the port and connected sessions are kept. See
+        docs/update-channel.md §11.8.
+
+        Args:
+            uuid_or_name: The UUID or name of the virtual MCP server.
+
+        Returns:
+            dict: ``applied`` (false when nothing needed applying, or the server
+            is not running), ``served_uuid``, ``served_digest`` and
+            ``follow_status``.
+
+        Raises:
+            HTTPException: 404 if server not found, 500 for other errors.
+        """
+        try:
+            return service.apply_update(uuid_or_name)
+        except KeyError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+        except Exception as e:
+            raise HTTPException(
+                status_code=500, detail=f"Error applying vmcp server update: {str(e)}"
+            )
+
     @requires("vmcp_servers", "search")
     @app.get(
         "/search/vmcp_servers",

@@ -564,3 +564,121 @@ async def test_apply_update_of_an_unknown_vnfs_server_is_404(run_sbs):
     async with httpx.AsyncClient(timeout=TIMEOUT) as client:
         response = await client.post(f"{BASE_URL}/vnfs_servers/no-such-server/apply-update")
         assert response.status_code == 404
+
+
+# ── Stage 5: vMCP follow with an in-place tool and prompt swap (§11.7) ─
+
+
+async def _wait_for_mcp(url: str, timeout: float = 15.0) -> None:
+    """Wait until a freshly started vMCP accepts an SSE session."""
+    from mcp import ClientSession
+    from mcp.client.sse import sse_client
+
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            async with asyncio.timeout(5):
+                async with sse_client(url) as (read, write):
+                    async with ClientSession(read, write) as session:
+                        await session.initialize()
+                        return
+        except Exception:
+            if time.monotonic() > deadline:
+                raise
+            await asyncio.sleep(0.3)
+
+
+async def _skill_with_tools(client: httpx.AsyncClient, name: str, tool_uuids) -> str:
+    response = await client.post(
+        f"{BASE_URL}/skills/",
+        params={"name": name, "description": "vMCP skill", "tool_uuids": list(tool_uuids)},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()["uuid"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("policy", ["auto", "notify"])
+async def test_a_vmcp_follower_swaps_tools_in_place_for_a_live_session(run_sbs, policy):
+    from mcp import ClientSession
+    from mcp.client.sse import sse_client
+
+    name = _unique("vmcp_follow_skill")
+    tool_a, tool_b = _unique("tool_a"), _unique("tool_b")
+    async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+        a_uuid = await _create_tool(client, tool_a)
+        b_uuid = await _create_tool(client, tool_b)
+        await _skill_with_tools(client, name, [a_uuid])
+        response = await _create_server(
+            client,
+            "vmcp",
+            name=_unique("vmcp_follower"),
+            skill_uuid_or_name=name,
+            update_policy=policy,
+        )
+        assert response.status_code == 200, response.text
+        created = response.json()
+        port = created["port"]
+        url = f"http://127.0.0.1:{port}/sse"
+
+        async def apply_if_notify():
+            if policy == "notify":
+                record = await _get_server(client, "vmcp", created["uuid"])
+                assert record["pending_uuid"], "no pending change yet"
+                response = await client.post(
+                    f"{BASE_URL}/vmcp_servers/{created['uuid']}/apply-update"
+                )
+                assert response.status_code == 200, response.text
+                assert response.json()["applied"] is True
+
+        try:
+            await _wait_for_mcp(url)
+            async with asyncio.timeout(60):
+                async with sse_client(url) as (read, write):
+                    async with ClientSession(read, write) as session:
+                        await session.initialize()
+
+                        async def listed():
+                            result = await session.list_tools()
+                            return {t.name: t.description for t in result.tools}
+
+                        assert set(await listed()) == {tool_a}
+
+                        # A new version with an extra tool.
+                        v2 = await _skill_with_tools(client, name, [a_uuid, b_uuid])
+                        if policy == "notify":
+                            await _eventually(apply_if_notify)
+
+                        async def has_b():
+                            tools = await listed()
+                            assert set(tools) == {tool_a, tool_b}, tools
+
+                        await _eventually(has_b)
+                        record = await _get_server(client, "vmcp", created["uuid"])
+                        assert record["port"] == port  # swapped, not restarted
+                        assert record["served_uuid"] == v2
+                        assert record["pending_uuid"] is None
+
+                        # An in-place edit of a tool's description.
+                        await _put_back(
+                            client, "tools", tool_a, description="Edited in place"
+                        )
+                        if policy == "notify":
+                            await _eventually(apply_if_notify)
+
+                        async def edited():
+                            tools = await listed()
+                            assert tools[tool_a] == "Edited in place", tools
+
+                        await _eventually(edited)
+                        # The same session is still usable after both swaps.
+                        assert set(await listed()) == {tool_a, tool_b}
+        finally:
+            await _delete_server(client, "vmcp", created["uuid"])
+
+
+@pytest.mark.asyncio
+async def test_apply_update_of_an_unknown_vmcp_server_is_404(run_sbs):
+    async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+        response = await client.post(f"{BASE_URL}/vmcp_servers/no-such-server/apply-update")
+        assert response.status_code == 404

@@ -1,7 +1,6 @@
 """The apply-update endpoints (docs/update-channel.md §11.8).
 
-``POST /vnfs_servers/{uuid_or_name}/apply-update`` (and, from stage 5, the vMCP
-twin) reuse the resource's ``update`` verb, so no ACL config file changes. These
+``POST /vnfs_servers/{uuid_or_name}/apply-update`` and its vMCP twin reuse the resource's ``update`` verb, so no ACL config file changes. These
 tests pin the route shape, the RBAC marker, the CLI / MCP opt-ins, and that the
 coverage audit passes in ``standalone`` mode, both on a synthetic app and on a
 real ``SBS()`` behind the PEP.
@@ -31,6 +30,8 @@ VENUES = [
     # (kind, register function path, resource, cli name)
     ("vnfs", "skillberry_store.fast_api.vnfs_api.register_vnfs_api", "vnfs_servers",
      "apply-vnfs-server-update"),
+    ("vmcp", "skillberry_store.fast_api.vmcp_api.register_vmcp_api", "vmcp_servers",
+     "apply-vmcp-server-update"),
 ]
 
 

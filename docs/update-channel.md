@@ -1550,7 +1550,7 @@ stage 4 implements `notify`. Since stage 1 has no refresh, that only matters aft
   - The route test (`tests/fast_api/test_apply_update_api.py`) also checks a real `SBS()` in
     standalone mode behind the PEP: 401 anonymous, 403 for a reader, 404 for an admin.
 
-#### Stage 5: vMCP follow, swap and notify
+#### Stage 5: vMCP follow, swap and notify — done ("Follow skills on vMCP servers with in-place tool and prompt swaps")
 
 *Implements §11.5 and §11.7.1 for vMCP, and the vMCP half of §11.8.*
 
@@ -1573,6 +1573,19 @@ stage 4 implements `notify`. Since stage 1 has no refresh, that only matters aft
   - edit a tool's description in place; the listed description changes;
   - repeat under `notify` with `apply-update`.
 - **Commit:** "Follow skills on vMCP servers with in-place tool and prompt swaps".
+- **Implementation notes:**
+  - Verified against the installed `mcp` 1.30.0 (the design was checked against 1.29.0): the
+    internals are unchanged. `ToolManager.add_tool` keeps an existing tool of the same name
+    instead of replacing it, so `fastmcp_replace_tools` removes every tool first; both helpers
+    run on the server's loop, so no list call sees a half-swapped surface. The manifests are
+    rebound in the same callback, so `invoke_tool` never sees a tool listed but not invokable.
+  - `_register_tools` / `_register_prompts` take optional lists and build through
+    `_build_tool_handlers` / `_build_prompts`, which `replace_surface` shares. Prompts are built
+    with `Prompt.from_function`, which is what FastMCP's `@prompt` decorator does.
+  - The fallback, `VirtualMcpServerManager.apply_surface`, restarts on the same port when the
+    helpers raise `FastMCPInternalsError`, and replaces the runtime object.
+  - The vMCP target digest is gathered with `compute_surface_digest(tools, snippets)` on the
+    running server, the same gathering path as at startup.
 
 #### Stage 6: MCP list-changed notifications
 

@@ -216,6 +216,9 @@ sbs start-vmcp-server <server-name>
 sbs update-vmcp-server <server-name>
 sbs delete-vmcp-server <server-name>
 
+# Apply a pending update now (for a server created with --update-policy notify)
+sbs apply-vmcp-server-update <server-name>
+
 # Search VMCP servers
 sbs search-vmcp-servers --search-term "math tools"
 ```

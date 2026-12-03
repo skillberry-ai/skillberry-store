@@ -4,15 +4,17 @@ import os
 import threading
 from datetime import datetime, timezone
 
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from skillberry_store.modules.skill_binding import (
+    is_following,
     migrate_legacy_record,
-    record_served_state,
+    record_restart_state,
     resolve_binding,
+    restart_served_uuid,
     skill_reference,
 )
-from skillberry_store.modules.vmcp_server import VirtualMcpServer
+from skillberry_store.modules.vmcp_server import FastMCPInternalsError, VirtualMcpServer
 from skillberry_store.modules.object_handler import get_object_handler
 from skillberry_store.tools.configure import get_vmcp_directory
 from skillberry_store.utils.utils import make_name_with_uuid
@@ -180,6 +182,91 @@ class VirtualMcpServerManager:
             else:
                 logger.debug(f"vmcp_server {runtime_server_name} not found")
 
+    # ------------------------------------------------------------------
+    # Skill follow (docs/update-channel.md §11.4, §11.5, §11.7)
+    # ------------------------------------------------------------------
+
+    def all_servers(self) -> List[VirtualMcpServer]:
+        """Every runtime server."""
+        with self._lock:
+            return list(self.servers.values())
+
+    def get_server_by_uuid(self, uuid: str) -> Optional[VirtualMcpServer]:
+        """The runtime server of the vMCP record ``uuid``, or ``None``."""
+        with self._lock:
+            for server in self.servers.values():
+                if getattr(server, "vmcp_uuid", None) == uuid:
+                    return server
+        return None
+
+    def find_servers(
+        self, names: Set[str], served_uuids: Set[str]
+    ) -> List[VirtualMcpServer]:
+        """Runtime servers that follow one of ``names`` or serve one of
+        ``served_uuids`` (§11.4): a scan, not an index to keep consistent."""
+        found = []
+        with self._lock:
+            for server in self.servers.values():
+                ref = getattr(server, "skill_uuid_or_name", None)
+                served = getattr(server, "served_uuid", None)
+                follows = ref in names and is_following({"skill_uuid_or_name": ref})
+                if follows or (served is not None and served in served_uuids):
+                    found.append(server)
+        return found
+
+    def apply_surface(
+        self,
+        server: VirtualMcpServer,
+        served_uuid: Optional[str],
+        tool_uuids: List[str],
+        snippet_uuids: List[str],
+        digest: str,
+    ) -> VirtualMcpServer:
+        """Swap ``server`` to a new surface in place (§11.7.1).
+
+        Falls back to restarting the server **on the same port** if FastMCP's
+        internals have moved, which the pin test makes visible. Restarting is
+        not the primary mechanism: rebinding right after ``stop()`` can fail on
+        a socket in TIME_WAIT.
+
+        Returns:
+            The server now serving: ``server`` itself, or its replacement after
+            a fallback restart.
+        """
+        try:
+            server.replace_surface(tool_uuids, snippet_uuids)
+        except FastMCPInternalsError as exc:
+            logger.error(
+                f"In-place swap unavailable for vmcp_server '{server.name}' ({exc}); "
+                "restarting it on the same port"
+            )
+            server = self._restart_on_same_port(server, tool_uuids, snippet_uuids)
+        server.served_uuid = served_uuid
+        server.served_digest = digest
+        return server
+
+    def _restart_on_same_port(
+        self, server: VirtualMcpServer, tool_uuids: List[str], snippet_uuids: List[str]
+    ) -> VirtualMcpServer:
+        with self._lock:
+            port = server.port
+            server.stop()
+            replacement = VirtualMcpServer(
+                name=server.name,
+                description=server.description,
+                port=port,
+                tools=list(tool_uuids),
+                snippets=list(snippet_uuids),
+                sts_url=self.sts_url,
+                app=self.app,
+                env_id=server.env_id,
+            )
+            replacement.vmcp_uuid = getattr(server, "vmcp_uuid", None)
+            replacement.skill_uuid_or_name = getattr(server, "skill_uuid_or_name", None)
+            replacement.update_policy = getattr(server, "update_policy", "auto")
+            self.servers[replacement.name] = replacement
+            return replacement
+
     def list_servers(self):
         """List all virtual MCP server names.
 
@@ -261,7 +348,10 @@ class VirtualMcpServerManager:
                     # because read_dict accepts a UUID only; it now follows
                     # that name (D12).
                     migrated = migrate_legacy_record(vmcp_data)
-                    served_uuid = resolve_binding(vmcp_data, self.skills_handler)
+                    # The restart rule (§11.5): under notify, rebuild the
+                    # version already served, so a restart never applies a
+                    # pending change silently (R7).
+                    served_uuid = restart_served_uuid(vmcp_data, self.skills_handler)
                     tool_uuids, snippet_uuids = self.resolve_skill_members(served_uuid)
                     if skill_reference(vmcp_data):
                         logger.info(
@@ -296,7 +386,7 @@ class VirtualMcpServerManager:
                             f"Loaded and started vmcp_server: {server.name} on port {server.port} with {len(tool_uuids)} tool UUIDs and {len(snippet_uuids)} snippet UUIDs"
                         )
                         self._persist_served_state(
-                            vmcp_data, served_uuid, server.served_digest, migrated
+                            vmcp_data, server, served_uuid, migrated
                         )
                 except Exception as e:
                     logger.error(f"Failed to load vmcp_server '{name}': {str(e)}")
@@ -307,20 +397,41 @@ class VirtualMcpServerManager:
         except Exception as e:
             logger.error(f"Failed to load vmcp_servers from directory. Error: {str(e)}")
 
+    def target_digest(
+        self,
+        server: VirtualMcpServer,
+        served_uuid: Optional[str],
+        target: Optional[str],
+    ) -> Optional[str]:
+        """The surface digest ``target`` would serve; the served digest when
+        the target is what is served (no second gather)."""
+        if target == served_uuid:
+            return server.served_digest
+        return server.compute_surface_digest(*self.resolve_skill_members(target))
+
     def _persist_served_state(
         self,
         data: Dict[str, Any],
+        server: VirtualMcpServer,
         served_uuid: Optional[str],
-        served_digest: Optional[str],
         migrated: bool,
     ) -> None:
         """Write the served state of a loaded server back to its record.
 
-        Written only when something changed, so an unchanged store is not
-        rewritten on every boot.
+        Records what is now served and, under ``notify``, any difference from
+        the target as pending. Written only when something changed, so an
+        unchanged store is not rewritten on every boot.
         """
         now = datetime.now(timezone.utc).isoformat()
-        changed = record_served_state(data, served_uuid, served_digest, now)
+        target = resolve_binding(data, self.skills_handler)
+        changed = record_restart_state(
+            data,
+            served_uuid,
+            server.served_digest,
+            target,
+            self.target_digest(server, served_uuid, target),
+            now,
+        )
         if not (changed or migrated):
             return
         try:
