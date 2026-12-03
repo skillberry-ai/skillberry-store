@@ -42,19 +42,30 @@ interface OpenAPISpec {
  * - Sets `nullable: true` on any typed node that has `default: null`
  * - Converts array-form types like `type: ["string", "null"]` to single type with `nullable: true`
  * - Recursively processes nested objects and arrays
+ * - Replaces a circular reference with an unconstrained `{}` schema, since
+ *   the result has to be serialisable to JSON
  */
-function sanitizeFor30x(node: any): any {
+function sanitizeFor30x(node: any, ancestors: WeakSet<object> = new WeakSet()): any {
+  if (node && typeof node === 'object' && ancestors.has(node)) {
+    return {};
+  }
+
   if (Array.isArray(node)) {
-    return node.map(sanitizeFor30x);
+    ancestors.add(node);
+    const out = node.map(item => sanitizeFor30x(item, ancestors));
+    ancestors.delete(node);
+    return out;
   }
   
   if (node && typeof node === 'object') {
     const out: any = {};
     
     // Recursively process all properties
+    ancestors.add(node);
     for (const [k, v] of Object.entries(node)) {
-      out[k] = sanitizeFor30x(v);
+      out[k] = sanitizeFor30x(v, ancestors);
     }
+    ancestors.delete(node);
 
     // Handle default: null - requires nullable: true in OpenAPI 3.0.x
     if (Object.prototype.hasOwnProperty.call(out, 'default') && out.default === null) {
