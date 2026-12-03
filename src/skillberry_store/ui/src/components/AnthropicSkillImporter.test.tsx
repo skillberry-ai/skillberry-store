@@ -575,8 +575,15 @@ describe('AnthropicSkillImporter', () => {
       // Verify onClose was called
       expect(mockOnClose).toHaveBeenCalled();
 
-      // Reopen modal with fresh render
-      const { rerender: newRerender } = render(
+      // The parent closes the modal and later reopens the same instance
+      rerender(
+        <AnthropicSkillImporter
+          isOpen={false}
+          onClose={mockOnClose}
+          onImportComplete={mockOnImportComplete}
+        />
+      );
+      rerender(
         <AnthropicSkillImporter
           isOpen={true}
           onClose={mockOnClose}

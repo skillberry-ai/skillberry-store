@@ -14,7 +14,8 @@ vi.mock('react-router-dom', async () => {
   const actual = await vi.importActual('react-router-dom');
   return {
     ...actual,
-    useParams: () => ({ name: 'test-server' }),
+    // The page routes by UUID (/vmcp-servers/:uuid).
+    useParams: () => ({ uuid: 'test-uuid' }),
     useNavigate: () => vi.fn(),
   };
 });
@@ -299,7 +300,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Feature', () => {
       renderComponent();
 
       await waitFor(() => {
-        expect(screen.getByText('My-Server@2.0!')).toBeInTheDocument();
+        expect(screen.getAllByText('My-Server@2.0!')[0]).toBeInTheDocument();
       });
 
       const downloadButton = screen.getByRole('button', { name: /download openapi spec/i });

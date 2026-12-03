@@ -14,7 +14,8 @@ vi.mock('react-router-dom', async () => {
   const actual = await vi.importActual('react-router-dom');
   return {
     ...actual,
-    useParams: () => ({ name: 'test-server' }),
+    // The page routes by UUID (/vmcp-servers/:uuid).
+    useParams: () => ({ uuid: 'test-uuid' }),
     useNavigate: () => vi.fn(),
   };
 });
@@ -44,6 +45,10 @@ vi.mock('../utils/openApiGenerator', () => ({
 
 import { vmcpApi, skillsApi } from '@/services/api';
 import { useMCPClient } from '../hooks/useMCPClient';
+
+const actualOpenApiGenerator = await vi.importActual<
+  typeof import('../utils/openApiGenerator')
+>('../utils/openApiGenerator');
 
 /**
  * Edge case and stress tests for the OpenAPI download feature
@@ -186,7 +191,7 @@ describe('VMCPServerDetailPage - Edge Cases and Stress Tests', () => {
       renderComponent();
 
       await waitFor(() => {
-        expect(screen.getByText('test-server')).toBeInTheDocument();
+        expect(screen.getAllByText('test-server')[0]).toBeInTheDocument();
       });
 
       const downloadButton = screen.getByRole('button', { name: /download openapi spec/i });
@@ -234,7 +239,7 @@ describe('VMCPServerDetailPage - Edge Cases and Stress Tests', () => {
       renderComponent();
 
       await waitFor(() => {
-        expect(screen.getByText('test-server')).toBeInTheDocument();
+        expect(screen.getAllByText('test-server')[0]).toBeInTheDocument();
       });
 
       const downloadButton = screen.getByRole('button', { name: /download openapi spec/i });
@@ -278,7 +283,7 @@ describe('VMCPServerDetailPage - Edge Cases and Stress Tests', () => {
       renderComponent();
 
       await waitFor(() => {
-        expect(screen.getByText('test-server')).toBeInTheDocument();
+        expect(screen.getAllByText('test-server')[0]).toBeInTheDocument();
       });
 
       const downloadButton = screen.getByRole('button', { name: /download openapi spec/i });
@@ -322,7 +327,7 @@ describe('VMCPServerDetailPage - Edge Cases and Stress Tests', () => {
       renderComponent();
 
       await waitFor(() => {
-        expect(screen.getByText('test-server')).toBeInTheDocument();
+        expect(screen.getAllByText('test-server')[0]).toBeInTheDocument();
       });
 
       const downloadButton = screen.getByRole('button', { name: /download openapi spec/i });
@@ -381,7 +386,7 @@ describe('VMCPServerDetailPage - Edge Cases and Stress Tests', () => {
       renderComponent();
 
       await waitFor(() => {
-        expect(screen.getByText('test-server')).toBeInTheDocument();
+        expect(screen.getAllByText('test-server')[0]).toBeInTheDocument();
       });
 
       const downloadButton = screen.getByRole('button', { name: /download openapi spec/i });
@@ -434,7 +439,7 @@ describe('VMCPServerDetailPage - Edge Cases and Stress Tests', () => {
       renderComponent();
 
       await waitFor(() => {
-        expect(screen.getByText('test-server')).toBeInTheDocument();
+        expect(screen.getAllByText('test-server')[0]).toBeInTheDocument();
       });
 
       const downloadButton = screen.getByRole('button', { name: /download openapi spec/i });
@@ -526,7 +531,7 @@ describe('VMCPServerDetailPage - Edge Cases and Stress Tests', () => {
       renderComponent();
 
       await waitFor(() => {
-        expect(screen.getByText('test-server')).toBeInTheDocument();
+        expect(screen.getAllByText('test-server')[0]).toBeInTheDocument();
       });
 
       const downloadButton = screen.getByRole('button', { name: /download openapi spec/i });
@@ -561,11 +566,16 @@ describe('VMCPServerDetailPage - Edge Cases and Stress Tests', () => {
       };
 
       vi.mocked(openApiGenerator.generateOpenAPISpec).mockReturnValue(mockSpec);
+      // The object-URL cleanup lives in downloadOpenAPISpec, which this file
+      // mocks; run the real one so there is a cleanup to observe.
+      vi.mocked(openApiGenerator.downloadOpenAPISpec).mockImplementation(
+        actualOpenApiGenerator.downloadOpenAPISpec
+      );
 
       renderComponent();
 
       await waitFor(() => {
-        expect(screen.getByText('test-server')).toBeInTheDocument();
+        expect(screen.getAllByText('test-server')[0]).toBeInTheDocument();
       });
 
       const downloadButton = screen.getByRole('button', { name: /download openapi spec/i });
@@ -598,11 +608,16 @@ describe('VMCPServerDetailPage - Edge Cases and Stress Tests', () => {
       };
 
       vi.mocked(openApiGenerator.generateOpenAPISpec).mockReturnValue(mockSpec);
+      // The object-URL cleanup lives in downloadOpenAPISpec, which this file
+      // mocks; run the real one so there is a cleanup to observe.
+      vi.mocked(openApiGenerator.downloadOpenAPISpec).mockImplementation(
+        actualOpenApiGenerator.downloadOpenAPISpec
+      );
 
       renderComponent();
 
       await waitFor(() => {
-        expect(screen.getByText('test-server')).toBeInTheDocument();
+        expect(screen.getAllByText('test-server')[0]).toBeInTheDocument();
       });
 
       const downloadButton = screen.getByRole('button', { name: /download openapi spec/i });
@@ -645,7 +660,7 @@ describe('VMCPServerDetailPage - Edge Cases and Stress Tests', () => {
       const { unmount } = renderComponent();
 
       await waitFor(() => {
-        expect(screen.getByText('test-server')).toBeInTheDocument();
+        expect(screen.getAllByText('test-server')[0]).toBeInTheDocument();
       });
 
       const downloadButton = screen.getByRole('button', { name: /download openapi spec/i });
@@ -698,7 +713,7 @@ describe('VMCPServerDetailPage - Edge Cases and Stress Tests', () => {
       renderComponent();
 
       await waitFor(() => {
-        expect(screen.getByText('test-server')).toBeInTheDocument();
+        expect(screen.getAllByText('test-server')[0]).toBeInTheDocument();
       });
 
       const downloadButton = screen.getByRole('button', { name: /download openapi spec/i });
