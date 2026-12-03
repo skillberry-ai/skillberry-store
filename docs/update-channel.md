@@ -598,6 +598,9 @@ for every mounted or served skill.
 
 ## 10. Interim design
 
+> **Implemented** on the `update-channel` branch, stages 1–8 of §12 (see each stage's heading and
+> implementation notes for the commit and for where the implementation refined this design).
+
 This part records what was decided after the research. It replaces the recommendations in §5–§7. It
 holds **only while the assumptions in §10.1 hold**. §10.4 says what to revisit when one of them
 changes.
@@ -1668,7 +1671,7 @@ stage 4 implements `notify`. Since stage 1 has no refresh, that only matters aft
     conda-forge and passed through `LD_LIBRARY_PATH` / `FONTCONFIG_FILE`; CI images normally
     have them.
 
-#### Stage 8: documentation, SDK and changelog
+#### Stage 8: documentation, SDK and changelog — done ("Document skill follow mode; regenerate the SDK")
 
 - Regenerate the SDK (`make generate-sdk`) so its models include `skill_uuid_or_name`, `update_policy` and the
   apply-update methods.
@@ -1683,6 +1686,15 @@ stage 4 implements `notify`. Since stage 1 has no refresh, that only matters aft
   regenerated SDK. Add one SDK-level e2e test that creates a following vNFS through the generated
   client.
 - **Commit:** "Document skill follow mode; regenerate the SDK".
+- **Implementation notes:**
+  - `make generate-sdk` rewrites every SDK file, because each embeds the API version (the git
+    hash). Apart from that header, the diff is this feature plus two endpoints the committed SDK
+    had missed (`CliApi`, `update_tool_module`). Its post-processing also rewrote the SDK's
+    `setup.py` and `pyproject.toml` with the same `[cli]` extra but without their explanatory
+    comments; those two files were restored, with only the version header updated.
+  - The SDK tests in `tests/e2e/integration/` skip unless a store is already up (their conftest
+    checks before `run_sbs` starts one); `make test` runs them after other e2e modules have
+    started it. The new `test_vnfs_follow_integration.py` asks for `run_sbs` itself.
 
 ### 12.3 Sequence and dependencies
 

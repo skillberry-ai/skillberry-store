@@ -15,6 +15,7 @@ Method | HTTP request | Description
 [**search_tools**](ToolsApi.md#search_tools) | **GET** /search/tools | Search Tools
 [**tool_facets**](ToolsApi.md#tool_facets) | **GET** /facets/tools | Tool Facets
 [**update_tool**](ToolsApi.md#update_tool) | **PUT** /tools/{uuid_or_name} | Update Tool
+[**update_tool_module**](ToolsApi.md#update_tool_module) | **PUT** /tools/{uuid_or_name}/module | Update Tool Module
 
 
 # **add_tool_from_code**
@@ -945,6 +946,93 @@ Name | Type | Description  | Notes
 ------------- | ------------- | ------------- | -------------
  **uuid_or_name** | **str**|  | 
  **tool_schema** | [**ToolSchema**](ToolSchema.md)|  | 
+
+### Return type
+
+**Dict[str, object]**
+
+### Authorization
+
+No authorization required
+
+### HTTP request headers
+
+ - **Content-Type**: application/json
+ - **Accept**: application/json
+
+### HTTP response details
+
+| Status code | Description | Response headers |
+|-------------|-------------|------------------|
+**200** | Successful Response |  -  |
+**422** | Validation Error |  -  |
+
+[[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
+
+# **update_tool_module**
+> Dict[str, object] update_tool_module(uuid_or_name, update_tool_module_request)
+
+Update Tool Module
+
+Replace the module file content for a specific tool.
+
+The write counterpart to ``GET /tools/{uuid_or_name}/module``. The module
+filename is resolved from the tool's own manifest, so it is not part of
+the request. Only the module file is written — use
+``PUT /tools/{uuid_or_name}`` to change metadata.
+
+Args:
+    uuid_or_name: The UUID or name of the tool whose module to replace.
+    request: Body carrying the new module source.
+
+Returns:
+    dict: Success message confirming the write.
+
+Raises:
+    HTTPException: 404 if tool not found, 400 if the tool has no module
+        file to write (including MCP-packaged tools), 500 for other errors.
+
+### Example
+
+
+```python
+import skillberry_store_sdk
+from skillberry_store_sdk.models.update_tool_module_request import UpdateToolModuleRequest
+from skillberry_store_sdk.rest import ApiException
+from pprint import pprint
+
+# Defining the host is optional and defaults to http://localhost
+# See configuration.py for a list of all supported configuration parameters.
+configuration = skillberry_store_sdk.Configuration(
+    host = "http://localhost"
+)
+
+
+# Enter a context with an instance of the API client
+with skillberry_store_sdk.ApiClient(configuration) as api_client:
+    # Create an instance of the API class
+    api_instance = skillberry_store_sdk.ToolsApi(api_client)
+    uuid_or_name = 'uuid_or_name_example' # str | 
+    update_tool_module_request = skillberry_store_sdk.UpdateToolModuleRequest() # UpdateToolModuleRequest | 
+
+    try:
+        # Update Tool Module
+        api_response = api_instance.update_tool_module(uuid_or_name, update_tool_module_request)
+        print("The response of ToolsApi->update_tool_module:\n")
+        pprint(api_response)
+    except Exception as e:
+        print("Exception when calling ToolsApi->update_tool_module: %s\n" % e)
+```
+
+
+
+### Parameters
+
+
+Name | Type | Description  | Notes
+------------- | ------------- | ------------- | -------------
+ **uuid_or_name** | **str**|  | 
+ **update_tool_module_request** | [**UpdateToolModuleRequest**](UpdateToolModuleRequest.md)|  | 
 
 ### Return type
 

@@ -289,7 +289,7 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   dependency, so deleting the latest version of a followed skill is allowed and
   acts as a rollback. See `docs/update-channel.md`.
 
-- **vNFS servers over WebDAV refresh themselves when their skill changes.** A
+- **vNFS and vMCP servers refresh themselves when their skill changes.** A vNFS
   follower serves a new version of its skill as soon as it is created; deleting
   the latest version rolls it back to the previous one, and deleting the last
   version leaves it serving nothing with `follow_status: skill_not_found`. Both
@@ -351,6 +351,12 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   on the server, from a new per-caller `update_editable` field on the server's GET.
   The list pages label each server "Follows" or "Pinned", and "Update available"
   while a change waits.
+
+  **The Python SDK is regenerated**: `create_*_server` / `update_*_server` take
+  `skill_uuid_or_name` and `update_policy` (the new `UpdatePolicy` model), and
+  `VnfsServersApi.apply_vnfs_server_update` / `VmcpServersApi.apply_vmcp_server_update`
+  are new. The regeneration also brings in two endpoints the committed SDK had
+  missed: `CliApi` (the CLI download) and `ToolsApi.update_tool_module`.
 
   **NFS servers refresh mounted clients in place**, without restarting the server:
   every existing mount is updated and new mounts see the current version. A client
