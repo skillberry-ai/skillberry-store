@@ -606,12 +606,6 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `PUT /tools/{uuid_or_name}`. The npx archive cache is keyed on `modified_at`, so
   the npx index kept publishing the old digest after a module edit, and
   `npx skills update` never delivered it.
-- The UI's Playwright setup pointed at a dev server on port 5173, which nothing
-  starts; it now uses the Vite dev server's real port (8002, `VITE_UI_PORT`) and the
-  `/ui` base path, and `PLAYWRIGHT_BASE_URL` can point the specs at a running store.
-  Vitest no longer collects the Playwright specs under `ui/e2e/`, and the
-  `VMCPServerDetailPage` test suites mock the `uuid` route parameter the page
-  actually reads, so they exercise the page again.
 - **Editing a vNFS or vMCP server in the UI no longer leaks a server and its port.**
   The UI sends no `name` on update, and the update stored `name: null`; the
   running server was then registered under a key that the next update or delete

@@ -1648,6 +1648,10 @@ stage 4 implements `notify`. Since stage 1 has no refresh, that only matters aft
   `make lint`.
 - **Commit:** "GUI: create following or pinned vNFS and vMCP servers, and apply updates".
 - **Implementation notes:**
+  - **Update after merging `main` (#331):** #331 made every gate green, adopted this stage's vitest
+    and Playwright config changes as they were, and put the UI type check, vitest and the
+    Playwright GUI suite (including `skill-follow.spec.ts`) under `make test`. After the merge,
+    `make test` passes with no failures; the note below describes the state before it.
   - **The UI gates were red before this stage**, on `main` too: `make ui-typecheck` reported 152
     errors and `make ui-test` 53 failing tests. The stage's bar was therefore *no new type error
     and no new failing test*, with every new and extended test green; both hold (152 errors, all
