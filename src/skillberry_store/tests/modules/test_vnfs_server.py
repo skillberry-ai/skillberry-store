@@ -747,3 +747,48 @@ def test_a_swap_on_a_started_nfs_backend_refreshes_its_mounts(nfs_trees):
         assert _read(backend.make_filesystem(), "pdf", "new.md") == b"new"
     finally:
         backend.stop()
+
+
+# ---------------------------------------------------------------------------
+# The port probe refuses a live listener but not a port in TIME_WAIT
+# ---------------------------------------------------------------------------
+
+
+def _port_in_time_wait():
+    """A port whose server side closed first, so it sits in TIME_WAIT.
+
+    This is what a server's own stop() leaves behind: cheroot connects to its
+    listener to unblock accept() before closing it.
+    """
+    import time
+
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("0.0.0.0", 0))
+    listener.listen()
+    port = listener.getsockname()[1]
+    client = socket.create_connection(("127.0.0.1", port))
+    accepted, _ = listener.accept()
+    accepted.close()
+    time.sleep(0.05)
+    client.close()
+    listener.close()
+    return port
+
+
+def test_port_probe_refuses_a_live_listener():
+    from skillberry_store.modules.vnfs_server import VirtualNfsServer
+
+    probe = VirtualNfsServer.__new__(VirtualNfsServer)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("0.0.0.0", 0))
+        listener.listen()
+        assert probe._is_port_available(listener.getsockname()[1]) is False
+
+
+def test_port_probe_accepts_a_port_in_time_wait():
+    from skillberry_store.modules.vnfs_server import VirtualNfsServer
+
+    probe = VirtualNfsServer.__new__(VirtualNfsServer)
+    assert probe._is_port_available(_port_in_time_wait()) is True

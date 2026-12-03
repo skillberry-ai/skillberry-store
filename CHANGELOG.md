@@ -596,6 +596,12 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Updating a vNFS or vMCP server without changing its port no longer fails at
+  random with "Port N is not available".** Stopping the old server can leave its
+  port in TIME_WAIT (cheroot connects to its own listener to unblock it), and the
+  port check bound without `SO_REUSEADDR`, unlike the servers themselves, so it
+  refused a port the new server could have bound. The check now refuses only a
+  live listener.
 - **A vMCP server whose record holds a skill name comes back with its tools after
   a restart.** Server load read the skill with a UUID-only lookup, so such a server
   restarted with no tools. A vNFS server created with a skill name now exports the

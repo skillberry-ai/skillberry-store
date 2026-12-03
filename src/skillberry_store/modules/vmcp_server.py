@@ -518,6 +518,12 @@ class VirtualMcpServer:
             bool: True if the port is available, False otherwise.
         """
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            # SO_REUSEADDR, as cheroot and uvicorn set on their listeners: the
+            # probe must refuse only a live listener, not a port in TIME_WAIT.
+            # A server's own stop() leaves one (cheroot connects to itself to
+            # unblock accept()), so without it an update that keeps the port
+            # failed at random with "Port N is not available".
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 s.bind(("", port))
                 return True
