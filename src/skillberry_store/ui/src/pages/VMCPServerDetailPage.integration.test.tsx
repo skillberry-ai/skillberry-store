@@ -130,6 +130,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Error Handling', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       vi.mocked(openApiGenerator.generateOpenAPISpec).mockImplementation(() => {
@@ -173,6 +174,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Error Handling', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       const mockSpec = {
@@ -224,6 +226,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Error Handling', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       const mockSpec = {
@@ -278,6 +281,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Error Handling', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       const mockSpec = {
@@ -324,6 +328,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Error Handling', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       vi.mocked(vmcpApi.get).mockResolvedValue(null as any);
@@ -351,6 +356,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Error Handling', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       const mockSpec = {

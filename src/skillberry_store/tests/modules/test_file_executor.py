@@ -1,6 +1,27 @@
+import os
+
 import pytest
 
 from skillberry_store.modules.file_executor import FileExecutor, mcp_arg_convert
+
+
+def _docker_daemon_reachable() -> bool:
+    try:
+        import docker
+
+        docker.from_env(timeout=5).ping()
+        return True
+    except Exception:
+        return False
+
+
+# Docker-mode execution needs a Docker daemon. Skip without one locally (set
+# EXECUTE_PYTHON_LOCALLY=true for the rest of the suite on such a host), but
+# never under CI, whose runners have Docker: there a skip would hide the mode.
+requires_docker = pytest.mark.skipif(
+    not os.getenv("CI") and not _docker_daemon_reachable(),
+    reason="no Docker daemon reachable",
+)
 
 
 @pytest.mark.parametrize(
@@ -1054,10 +1075,9 @@ async def test_execute_describe_date(
 @pytest.mark.parametrize(
     "execute_locally,params,expected",
     [
-        (True, {"a": 5, "b": 8}, "13"),
-        (False, {"a": 5, "b": 8}, "13"),
+        pytest.param(True, {"a": 5, "b": 8}, "13", id="local_mode"),
+        pytest.param(False, {"a": 5, "b": 8}, "13", id="docker_mode", marks=requires_docker),
     ],
-    ids=["local_mode", "docker_mode"],
 )
 @pytest.mark.asyncio
 async def test_execute_modes(

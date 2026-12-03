@@ -22,6 +22,10 @@ vi.mock('@/services/api', () => ({
     }),
     delete: mockDelete,
     search: vi.fn().mockResolvedValue([]),
+    // Fetched by the "Install with npx" card the page renders.
+    npxState: vi.fn().mockResolvedValue({
+      command: null, mode: 'selective', flag: true, editable: true,
+    }),
   },
   toolsApi: { list: vi.fn().mockResolvedValue([]) },
   snippetsApi: { list: vi.fn().mockResolvedValue([]) },

@@ -585,6 +585,14 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `ci-push` now also builds and pushes the all-plugins image (see the `:latest-full`
   note below), and `make test` / `make test-e2e` build the UI bundle first so the
   `/ui` routes are actually exercised.
+- `make test` now also gates on the UI: the TypeScript type check, the vitest
+  suite and the Playwright GUI suite (`ui/e2e`), which runs against the store the
+  tests start (`make test-e2e` runs it too). None of them had been run by any
+  target or workflow, and all three were red. The UI parts skip on a checkout
+  without a node toolchain, but the GUI suite fails rather than skips under CI,
+  whose workflows now set up Node.js; the test targets install Playwright's
+  chromium (with its system libraries under CI). `make ui-e2e` runs the GUI suite
+  by hand against a running store.
 
 ### Fixed
 

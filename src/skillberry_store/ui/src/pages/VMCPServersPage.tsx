@@ -42,8 +42,6 @@ import type { UpdatePolicy, VMCPServer } from '@/types';
 import { SkillBindingPicker } from '../components/SkillBindingPicker';
 import { BindingLabels } from '../components/BindingLabels';
 
-type SortableColumn = 'name' | 'description' | 'state' | 'port' | 'version';
-
 export function VMCPServersPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();

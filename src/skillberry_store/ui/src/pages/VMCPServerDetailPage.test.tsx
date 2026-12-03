@@ -127,6 +127,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Feature', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       renderComponent();
@@ -149,6 +150,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Feature', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       renderComponent();
@@ -172,6 +174,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Feature', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       renderComponent();
@@ -197,6 +200,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Feature', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       const mockSpec = {
@@ -240,6 +244,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Feature', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       const mockSpec = {
@@ -287,6 +292,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Feature', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       const mockSpec = {
@@ -327,6 +333,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Feature', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       renderComponent();
@@ -340,6 +347,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Feature', () => {
       
       // Button should be disabled, but try to click anyway
       expect(downloadButton).toBeDisabled();
+      await user.click(downloadButton);
 
       expect(openApiGenerator.generateOpenAPISpec).not.toHaveBeenCalled();
       expect(openApiGenerator.downloadOpenAPISpec).not.toHaveBeenCalled();
@@ -357,6 +365,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Feature', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       const mockSpec = {
@@ -407,6 +416,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Feature', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       const mockSpec = {
@@ -457,6 +467,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Feature', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       const mockSpec = {
@@ -500,6 +511,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Feature', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       renderComponent();
@@ -533,6 +545,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Feature', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       renderComponent();
@@ -561,6 +574,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Feature', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       renderComponent();
@@ -584,6 +598,7 @@ describe('VMCPServerDetailPage - OpenAPI Download Feature', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       renderComponent();

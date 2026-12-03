@@ -48,6 +48,10 @@ vi.mock('../utils/openApiGenerator', () => ({
 import { vmcpApi, skillsApi } from '@/services/api';
 import { useMCPClient } from '../hooks/useMCPClient';
 
+const actualOpenApiGenerator = await vi.importActual<
+  typeof import('../utils/openApiGenerator')
+>('../utils/openApiGenerator');
+
 /**
  * Edge case and stress tests for the OpenAPI download feature
  * 
@@ -137,6 +141,7 @@ describe('VMCPServerDetailPage - Edge Cases and Stress Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       };
 
       vi.mocked(useMCPClient).mockReturnValue(mockClient);
@@ -182,6 +187,7 @@ describe('VMCPServerDetailPage - Edge Cases and Stress Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       };
 
       vi.mocked(useMCPClient).mockReturnValue(mockClient);
@@ -217,6 +223,7 @@ describe('VMCPServerDetailPage - Edge Cases and Stress Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       // First attempt fails
@@ -266,6 +273,7 @@ describe('VMCPServerDetailPage - Edge Cases and Stress Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       const mockSpec = {
@@ -310,6 +318,7 @@ describe('VMCPServerDetailPage - Edge Cases and Stress Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       const mockSpec = {
@@ -369,6 +378,7 @@ describe('VMCPServerDetailPage - Edge Cases and Stress Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       const mockSpec = {
@@ -422,6 +432,7 @@ describe('VMCPServerDetailPage - Edge Cases and Stress Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       const mockSpec = {
@@ -514,6 +525,7 @@ describe('VMCPServerDetailPage - Edge Cases and Stress Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       const mockSpec = {
@@ -553,6 +565,7 @@ describe('VMCPServerDetailPage - Edge Cases and Stress Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       const mockSpec = {
@@ -564,6 +577,11 @@ describe('VMCPServerDetailPage - Edge Cases and Stress Tests', () => {
       };
 
       vi.mocked(openApiGenerator.generateOpenAPISpec).mockReturnValue(mockSpec);
+      // The object-URL cleanup lives in downloadOpenAPISpec, which this file
+      // mocks; run the real one so there is a cleanup to observe.
+      vi.mocked(openApiGenerator.downloadOpenAPISpec).mockImplementation(
+        actualOpenApiGenerator.downloadOpenAPISpec
+      );
 
       renderComponent();
 
@@ -590,6 +608,7 @@ describe('VMCPServerDetailPage - Edge Cases and Stress Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       const mockSpec = {
@@ -601,6 +620,11 @@ describe('VMCPServerDetailPage - Edge Cases and Stress Tests', () => {
       };
 
       vi.mocked(openApiGenerator.generateOpenAPISpec).mockReturnValue(mockSpec);
+      // The object-URL cleanup lives in downloadOpenAPISpec, which this file
+      // mocks; run the real one so there is a cleanup to observe.
+      vi.mocked(openApiGenerator.downloadOpenAPISpec).mockImplementation(
+        actualOpenApiGenerator.downloadOpenAPISpec
+      );
 
       renderComponent();
 
@@ -633,6 +657,7 @@ describe('VMCPServerDetailPage - Edge Cases and Stress Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       const mockSpec = {
@@ -675,6 +700,7 @@ describe('VMCPServerDetailPage - Edge Cases and Stress Tests', () => {
         connect: vi.fn(),
         disconnect: vi.fn(),
         getPrompt: vi.fn(),
+        client: null,
       });
 
       const mockSpec = {

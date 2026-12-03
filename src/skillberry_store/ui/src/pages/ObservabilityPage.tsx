@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import {
   PageSection,
   Title,
@@ -37,12 +37,6 @@ interface TimeSeriesData {
   [key: string]: number;
 }
 
-interface ChartData {
-  x: number;
-  y: number;
-  name: string;
-}
-
 export function ObservabilityPage() {
   const [activeTabKey, setActiveTabKey] = useState<string | number>(0);
   const [metrics, setMetrics] = useState<MetricGroup>({});
@@ -51,7 +45,6 @@ export function ObservabilityPage() {
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [connectionError, setConnectionError] = useState(false);
   const [timeSeriesData, setTimeSeriesData] = useState<TimeSeriesData[]>([]);
-  const [isMetricSelectOpen, setIsMetricSelectOpen] = useState(false);
   const [showRate, setShowRate] = useState(false); // Toggle between raw values and rate of change
   const maxDataPoints = 60; // Keep last 60 data points (5 minutes at 5s intervals)
   
@@ -178,19 +171,16 @@ export function ObservabilityPage() {
 
     let currentHelp = '';
     let currentType = '';
-    let currentMetricName = '';
 
     for (const line of lines) {
       if (line.startsWith('#')) {
         if (line.includes('# HELP')) {
           // Format: # HELP metric_name description
           const parts = line.substring(7).trim().split(' ');
-          currentMetricName = parts[0];
           currentHelp = parts.slice(1).join(' ');
         } else if (line.includes('# TYPE')) {
           // Format: # TYPE metric_name type
           const parts = line.substring(7).trim().split(' ');
-          currentMetricName = parts[0];
           currentType = parts[1] || '';
         }
         continue;
@@ -199,7 +189,6 @@ export function ObservabilityPage() {
       if (line.trim() === '') {
         currentHelp = '';
         currentType = '';
-        currentMetricName = '';
         continue;
       }
 
@@ -532,7 +521,7 @@ export function ObservabilityPage() {
                 id="show-rate"
                 label="Show rate of change (for counters)"
                 isChecked={showRate}
-                onChange={(event, checked) => setShowRate(checked)}
+                onChange={(_event, checked) => setShowRate(checked)}
               />
             )}
           </div>
@@ -616,7 +605,7 @@ export function ObservabilityPage() {
             if (displayData.length === 0) return null;
             
             // Calculate points for the line using global scale with padding
-            const points = displayData.map((d, i) => {
+            const points = displayData.map((_d, i) => {
               const x = 70 + (i / (displayData.length - 1)) * (window.innerWidth * 0.82);
               const normalizedValue = (values[i] - globalMin) / paddedRange;
               const y = 250 - (normalizedValue * 200);
@@ -783,7 +772,7 @@ export function ObservabilityPage() {
               id="auto-refresh"
               label="Auto-refresh (5s)"
               isChecked={autoRefresh}
-              onChange={(event, checked) => setAutoRefresh(checked)}
+              onChange={(_event, checked) => setAutoRefresh(checked)}
               isDisabled={connectionError}
             />
             <Button variant="primary" onClick={() => { setLoading(true); fetchMetrics(); }}>
@@ -874,7 +863,7 @@ export function ObservabilityPage() {
           <CardBody>
             <Tabs
               activeKey={activeTabKey}
-              onSelect={(event, tabIndex) => setActiveTabKey(tabIndex)}
+              onSelect={(_event, tabIndex) => setActiveTabKey(tabIndex)}
               aria-label="Metrics tabs"
             >
               <Tab
