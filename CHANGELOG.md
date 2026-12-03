@@ -263,6 +263,32 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   editing the config afterwards still needs only a restart. See
   `docs/design/login-banner.md`.
 
+- **vNFS and vMCP servers take a skill by name or by UUID, and a name follows
+  the skill.** The new request field `skill_uuid_or_name` takes a reference like
+  every other `uuid_or_name` in the store, and its form decides the binding: a
+  **name follows** the skill's latest version, a **UUID pins** that exact version.
+  A second new field, `update_policy` (`auto`, the default, or `notify`), is
+  accepted and stored; until automatic refresh ships, a follower moves to a new
+  version when it is restarted or updated, and `notify` behaves like `auto`.
+
+  Records and responses gain the served state: `served_uuid`, `served_digest`
+  (a content digest of what is served), `served_at`, `follow_status` (`ok`, or
+  `skill_not_found` when a followed name no longer exists, in which case the
+  server serves nothing) and `pending_uuid` / `pending_digest`. The create
+  response includes `served_uuid` and `follow_status`.
+
+  `skill_uuid` keeps working: in a request it is a **deprecated alias** of
+  `skill_uuid_or_name`; in a response it is still the version the server serves,
+  so the `skill_uuid` list filter finds a follower by the version it serves. A
+  client that GETs a server and PUTs it back with `skill_uuid` unchanged does not
+  turn a follower into a pinned server. Sending two different references is a
+  `400`; a reference that matches no skill is now a `404` instead of a silently
+  empty server.
+
+  Only a pinned server protects its skill from deletion. A follower registers no
+  dependency, so deleting the latest version of a followed skill is allowed and
+  acts as a rollback. See `docs/update-channel.md`.
+
 ### Breaking
 
 - **The sbs console script is gone from the Python SDK.**
@@ -386,6 +412,11 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **A name stored in a vMCP server's `skill_uuid` now follows that name.** Such a
+  record, written before `skill_uuid_or_name` existed, is migrated on load to
+  `skill_uuid_or_name=<name>`, so after a restart it serves the name's latest
+  version and keeps following it. A UUID in `skill_uuid` stays pinned, as before.
+
 - **`GET /health` now reports the boot stage, and `GET /health/ready` answers 503
   instead of 500 while initialising.** The probes were unusable as a deployment
   health check. `/health` returned a constant `{"status": "healthy"}` that said
@@ -481,6 +512,17 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `/ui` routes are actually exercised.
 
 ### Fixed
+
+- **A vMCP server whose record holds a skill name comes back with its tools after
+  a restart.** Server load read the skill with a UUID-only lookup, so such a server
+  restarted with no tools. A vNFS server created with a skill name now exports the
+  skill; it used to fail to start. `StoreAPI.start_vmcp` now delegates to the
+  service instead of duplicating it.
+- **Editing a vNFS or vMCP server in the UI no longer leaks a server and its port.**
+  The UI sends no `name` on update, and the update stored `name: null`; the
+  running server was then registered under a key that the next update or delete
+  could not find, so it was never stopped. An update that omits `name` now keeps
+  the stored name.
 
 - **A Claude Code agent handed the store's MCP URL can now use it under access
   control.** Two independent things were broken, so fixing either alone left it

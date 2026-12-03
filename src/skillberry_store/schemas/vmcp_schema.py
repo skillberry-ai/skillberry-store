@@ -4,6 +4,7 @@ from typing import Any, Dict, Optional
 from pydantic import BaseModel, Field
 
 from .manifest_schema import ManifestSchema
+from .skill_binding import UpdatePolicy
 
 
 class VmcpSchema(ManifestSchema):
@@ -21,9 +22,27 @@ class VmcpSchema(ManifestSchema):
         gt=0,
         lt=65536
     )
+    skill_uuid_or_name: Optional[str] = Field(
+        default=None,
+        description=(
+            "The skill this server serves, by name or UUID. A name follows the "
+            "latest version of that skill; a UUID pins that exact version."
+        ),
+    )
     skill_uuid: Optional[str] = Field(
         default=None,
-        description="UUID of the skill registered with the virtual MCP server"
+        description=(
+            "Deprecated request alias of skill_uuid_or_name. In a response, the "
+            "UUID of the skill version this server currently serves."
+        ),
+    )
+    update_policy: Optional[UpdatePolicy] = Field(
+        default=None,
+        description=(
+            "When a change to the served skill is applied: 'auto' (the default) "
+            "applies it at once; 'notify' holds it as pending until apply-update "
+            "is called. Omitted on update keeps the current policy."
+        ),
     )
     
     def to_dict(self) -> Dict[str, Any]:

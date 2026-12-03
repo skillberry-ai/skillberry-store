@@ -10,7 +10,10 @@ from skillberry_store.access_control.decorator import requires
 from skillberry_store.modules.lifecycle import LifecycleState
 from skillberry_store.schemas.vmcp_schema import VmcpSchema
 from skillberry_store.utils.utils import SKILLBERRY_CONTEXT, unflatten_keys
-from skillberry_store.services.exceptions import ObjectInUseError
+from skillberry_store.services.exceptions import (
+    ObjectInUseError,
+    SkillReferenceConflictError,
+)
 from skillberry_store.services.vmcp_service import VmcpService
 
 
@@ -65,14 +68,16 @@ def register_vmcp_api(
         through the MCP protocol on a specified port.
 
         Args:
-            vmcp: Virtual MCP server metadata conforming to VmcpSchema (name, skill_uuid, port, etc.).
+            vmcp: Virtual MCP server metadata conforming to VmcpSchema (name, skill_uuid_or_name, port, etc.).
             request: FastAPI request object for extracting environment context.
 
         Returns:
             dict: Success message with server name, UUID, and assigned port.
 
         Raises:
-            HTTPException: 409 if server already exists or port conflict, 500 for other errors.
+            HTTPException: 400 if skill_uuid_or_name and skill_uuid name different
+                skills, 404 if the skill reference is unknown, 409 if server
+                already exists or port conflict, 500 for other errors.
         """
         from skillberry_store.services.exceptions import (
             ObjectAlreadyExistsError,
@@ -86,7 +91,14 @@ def register_vmcp_api(
                 "name": result["name"],
                 "uuid": result["uuid"],
                 "port": result["port"],
+                "skill_uuid_or_name": result.get("skill_uuid_or_name"),
+                "served_uuid": result.get("served_uuid"),
+                "follow_status": result.get("follow_status"),
             }
+        except SkillReferenceConflictError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        except KeyError as e:
+            raise HTTPException(status_code=404, detail=str(e))
         except ObjectAlreadyExistsError as e:
             raise HTTPException(status_code=409, detail=str(e))
         except PortConflictError as e:
@@ -282,7 +294,9 @@ def register_vmcp_api(
             dict: Success message with server name and port.
 
         Raises:
-            HTTPException: 404 if server not found, 500 for other errors.
+            HTTPException: 400 if skill_uuid_or_name and skill_uuid name different
+                skills, 404 if the server or a newly set skill reference is not
+                found, 500 for other errors.
         """
         try:
             result = service.update(
@@ -292,6 +306,8 @@ def register_vmcp_api(
                 "message": f"VMCP server '{result.get('name')}' updated successfully.",
                 "port": result["port"],
             }
+        except SkillReferenceConflictError as e:
+            raise HTTPException(status_code=400, detail=str(e))
         except KeyError as e:
             raise HTTPException(status_code=404, detail=str(e))
         except Exception as e:

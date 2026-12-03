@@ -119,3 +119,114 @@ def test_to_dict(
     assert server_dict["port"] == server.port  # Use actual port instead of hardcoded
     assert server_dict["tools"] == []
     assert server_dict["snippets"] == ["snippet1"]
+
+
+# ── VirtualMcpServerManager: the restart bug (docs/update-channel.md §11.7.2) ──
+
+
+@pytest.fixture()
+def vmcp_env(tmp_path, monkeypatch):
+    """Real object handlers in a temp dir; FastMCP and the transport are stubbed."""
+    import uuid as uuidlib
+
+    from skillberry_store.modules import vmcp_server as vmcp_mod
+    from skillberry_store.modules import vmcp_server_manager as mgr_mod
+    from skillberry_store.modules.object_handler import ObjectHandler
+
+    handlers = {
+        t: ObjectHandler(str(tmp_path / t), t)
+        for t in ("skill", "tool", "snippet", "vmcp")
+    }
+    monkeypatch.setattr(mgr_mod, "get_object_handler", lambda t: handlers[t])
+    monkeypatch.setattr(vmcp_mod, "get_object_handler", lambda t: handlers[t])
+    monkeypatch.setattr(mgr_mod, "get_vmcp_directory", lambda: str(tmp_path / "vmcp"))
+    monkeypatch.setattr(vmcp_mod, "FastMCP", MagicMock())
+    monkeypatch.setattr(VirtualMcpServer, "_start_server", lambda self: None)
+    monkeypatch.setattr(VirtualMcpServer, "stop", lambda self: None)
+
+    tool_uuid = str(uuidlib.uuid4())
+    handlers["tool"].write_dict(
+        tool_uuid,
+        {
+            "uuid": tool_uuid,
+            "name": "fill",
+            "description": "Fill a form",
+            "params": {"type": "object", "properties": {}},
+            "module_name": "fill.py",
+        },
+    )
+    handlers["tool"].write_file(tool_uuid, "fill.py", "def fill():\n    return 1\n")
+    skill_uuid = str(uuidlib.uuid4())
+    handlers["skill"].write_dict(
+        skill_uuid,
+        {
+            "uuid": skill_uuid,
+            "name": "pdf",
+            "parent": None,
+            "tool_uuids": [tool_uuid],
+            "snippet_uuids": [],
+        },
+    )
+    handlers["skill"].update_cache(skill_uuid, new_name="pdf")
+    return handlers, skill_uuid, tool_uuid
+
+
+def test_a_legacy_record_with_a_name_in_skill_uuid_loads_with_its_tools(vmcp_env):
+    from skillberry_store.modules.vmcp_server_manager import VirtualMcpServerManager
+
+    handlers, skill_uuid, tool_uuid = vmcp_env
+    handlers["vmcp"].write_dict(
+        "aaaaaaaa-0000-4000-8000-000000000001", {"uuid": "aaaaaaaa-0000-4000-8000-000000000001", "name": "legacy", "skill_uuid": "pdf"}
+    )
+    manager = VirtualMcpServerManager()
+    server = manager.get_server("legacy", "aaaaaaaa-0000-4000-8000-000000000001")
+    assert server is not None
+    # Before the fix, read_dict("pdf") failed and the server had no tools.
+    assert server.tool_uuids == [tool_uuid]
+    assert server.served_uuid == skill_uuid
+    assert server.skill_uuid_or_name == "pdf"
+    assert server.served_digest == server.compute_surface_digest()
+    stored = handlers["vmcp"].read_dict("aaaaaaaa-0000-4000-8000-000000000001")
+    assert stored["skill_uuid_or_name"] == "pdf"
+    assert stored["served_uuid"] == stored["skill_uuid"] == skill_uuid
+    assert stored["served_digest"] == server.served_digest
+    assert stored["follow_status"] == "ok"
+
+
+def test_a_pinned_record_loads_its_version(vmcp_env):
+    from skillberry_store.modules.vmcp_server_manager import VirtualMcpServerManager
+
+    handlers, skill_uuid, tool_uuid = vmcp_env
+    handlers["vmcp"].write_dict(
+        "aaaaaaaa-0000-4000-8000-000000000002", {"uuid": "aaaaaaaa-0000-4000-8000-000000000002", "name": "pinned", "skill_uuid": skill_uuid}
+    )
+    server = VirtualMcpServerManager().get_server("pinned", "aaaaaaaa-0000-4000-8000-000000000002")
+    assert server.tool_uuids == [tool_uuid]
+    assert server.skill_uuid_or_name == skill_uuid
+
+
+def test_a_record_whose_name_is_gone_loads_empty_with_skill_not_found(vmcp_env):
+    from skillberry_store.modules.vmcp_server_manager import VirtualMcpServerManager
+
+    handlers, _, _ = vmcp_env
+    handlers["vmcp"].write_dict(
+        "aaaaaaaa-0000-4000-8000-000000000003", {"uuid": "aaaaaaaa-0000-4000-8000-000000000003", "name": "gone", "skill_uuid_or_name": "nope"}
+    )
+    server = VirtualMcpServerManager().get_server("gone", "aaaaaaaa-0000-4000-8000-000000000003")
+    assert server.tool_uuids == []
+    assert handlers["vmcp"].read_dict("aaaaaaaa-0000-4000-8000-000000000003")["follow_status"] == "skill_not_found"
+
+
+def test_the_boot_digest_equals_the_digest_of_a_fresh_gather(vmcp_env):
+    """One gathering path (§11.3): a boot must not disagree with a refresh."""
+    from skillberry_store.modules.vmcp_server import surface_digest
+    from skillberry_store.modules.vmcp_server_manager import VirtualMcpServerManager
+
+    handlers, skill_uuid, tool_uuid = vmcp_env
+    handlers["vmcp"].write_dict(
+        "aaaaaaaa-0000-4000-8000-000000000004", {"uuid": "aaaaaaaa-0000-4000-8000-000000000004", "name": "f", "skill_uuid_or_name": "pdf"}
+    )
+    server = VirtualMcpServerManager().get_server("f", "aaaaaaaa-0000-4000-8000-000000000004")
+    manifests, modules, snippets = server.gather_surface([tool_uuid], [])
+    assert modules == {"fill": "def fill():\n    return 1\n"}
+    assert server.served_digest == surface_digest(manifests, modules, snippets)

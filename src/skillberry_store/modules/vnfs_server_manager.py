@@ -3,8 +3,15 @@
 import json
 import logging
 import threading
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
+from skillberry_store.modules.skill_binding import (
+    migrate_legacy_record,
+    record_served_state,
+    resolve_binding,
+    skill_reference,
+)
 from skillberry_store.modules.vnfs_server import VirtualNfsServer
 from skillberry_store.modules.object_handler import get_object_handler
 from skillberry_store.tools.configure import get_vnfs_directory
@@ -40,25 +47,42 @@ class VirtualNfsServerManager:
         """Create, start, and register a new vNFS server.
 
         Args:
-            schema: VnfsSchema instance with configuration.
+            schema: An object with the server's configuration: ``name``,
+                ``uuid``, ``port``, ``protocol``, ``description``, and the skill
+                binding (``skill_uuid_or_name``, ``update_policy``). The caller
+                may pass ``served_uuid``, the version it already resolved; when
+                absent, the reference is resolved here through
+                :func:`resolve_binding` (docs/update-channel.md §11.2).
 
         Returns:
-            The started VirtualNfsServer.
+            The started VirtualNfsServer. Its ``served_uuid`` and
+            ``served_digest`` say what it serves.
         """
         # Generate unique runtime server name using composite name
         runtime_server_name = make_name_with_uuid(schema.name, schema.uuid)
         logger.info(f"Adding vnfs_server: {runtime_server_name}")
-        skill, tools, snippets, tool_modules = self._resolve_skill(schema.skill_uuid)
+        binding = {
+            "skill_uuid_or_name": getattr(schema, "skill_uuid_or_name", None),
+            "skill_uuid": getattr(schema, "skill_uuid", None),
+        }
+        migrate_legacy_record(binding)
+        if hasattr(schema, "served_uuid"):
+            served_uuid = schema.served_uuid
+        else:
+            served_uuid = resolve_binding(binding, get_object_handler("skill"))
+        skill, tools, snippets, tool_modules = self._resolve_skill(served_uuid)
 
         with self._lock:
             server = VirtualNfsServer(
                 name=runtime_server_name,
-                skill_uuid=schema.skill_uuid,
+                skill_uuid=served_uuid,
                 port=schema.port,
                 protocol=getattr(schema, "protocol", "webdav"),
                 description=schema.description or "",
                 uuid=schema.uuid,
             )
+            server.skill_uuid_or_name = skill_reference(binding)
+            server.update_policy = getattr(schema, "update_policy", None) or "auto"
             server.start(skill, tools, snippets, tool_modules)
             self.servers[runtime_server_name] = server
 
@@ -149,31 +173,43 @@ class VirtualNfsServerManager:
             vnfs_resources = self.vnfs_handler.list_all_dicts()
 
             for data in vnfs_resources:
+                # A copy: list_all_dicts hands out the live dict-cache entries,
+                # and loading may migrate the record and update its state.
+                data = dict(data)
                 name = data.get("name")
                 uuid = data.get("uuid")
                 if not name or not uuid:
                     continue
 
                 try:
-                    skill_uuid = data.get("skill_uuid")
+                    # §11.7.2 / §11.2.1: migrate a legacy record, then resolve
+                    # through the same lookup every other reference uses, so a
+                    # name works (it used to start an empty export).
+                    migrated = migrate_legacy_record(data)
+                    served_uuid = resolve_binding(data, get_object_handler("skill"))
                     skill, tools, snippets, tool_modules = self._resolve_skill(
-                        skill_uuid
+                        served_uuid
                     )
 
                     # Use composite name for uniqueness
                     runtime_server_name = make_name_with_uuid(name, uuid)
                     server = VirtualNfsServer(
                         name=runtime_server_name,
-                        skill_uuid=skill_uuid,
+                        skill_uuid=served_uuid,
                         port=data.get("port"),
                         protocol=data.get("protocol", "webdav"),
                         description=data.get("description", ""),
                         uuid=uuid,
                     )
+                    server.skill_uuid_or_name = skill_reference(data)
+                    server.update_policy = data.get("update_policy") or "auto"
                     server.start(skill, tools, snippets, tool_modules)
                     self.servers[runtime_server_name] = server
                     logger.info(
                         f"Loaded vnfs_server '{runtime_server_name}' on port {server.port}"
+                    )
+                    self._persist_served_state(
+                        data, served_uuid, server.served_digest, migrated
                     )
                 except Exception as exc:
                     logger.error(f"Failed to load vnfs_server '{name}': {exc}")
@@ -200,10 +236,38 @@ class VirtualNfsServerManager:
     # Internal helpers
     # ------------------------------------------------------------------
 
+    def _persist_served_state(
+        self,
+        data: Dict[str, Any],
+        served_uuid: Optional[str],
+        served_digest: Optional[str],
+        migrated: bool,
+    ) -> None:
+        """Write the served state of a loaded server back to its record.
+
+        A restart builds from the current target (every server behaves as
+        ``auto`` until the ``notify`` policy is implemented), so the record must
+        say what is now served. Written only when something changed.
+        """
+        now = datetime.now(timezone.utc).isoformat()
+        changed = record_served_state(data, served_uuid, served_digest, now)
+        if not (changed or migrated):
+            return
+        try:
+            self.vnfs_handler.write_dict(data["uuid"], data)
+        except Exception as exc:
+            logger.warning(
+                f"Could not persist the served state of vnfs_server "
+                f"'{data.get('name')}': {exc}"
+            )
+
     def _resolve_skill(self, skill_uuid: Optional[str]):
         """Return (skill_dict, tools_list, snippets_list, tool_modules) for a skill UUID.
 
-        Uses ObjectHandler for UUID-based object access, consistent with VMCP implementation.
+        ``skill_uuid`` is an already-resolved version UUID (see
+        :func:`resolve_binding`), or ``None`` for a server that serves nothing.
+        This is the one place that gathers a vNFS server's export inputs, so a
+        startup build and a refresh hash identical inputs (§11.3).
         """
         if not skill_uuid:
             return {}, [], [], {}

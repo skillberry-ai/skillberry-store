@@ -224,3 +224,151 @@ def test_uuid_can_be_set(mock_start):
 
 
 # Made with Bob
+
+
+# ── VirtualNfsServerManager: skill references (docs/update-channel.md §11.2) ──
+
+import uuid as _uuidlib
+from types import SimpleNamespace
+
+from skillberry_store.modules.object_handler import ObjectHandler
+
+
+@pytest.fixture()
+def vnfs_env(tmp_path, monkeypatch):
+    """Real object handlers in a temp dir; the network backend is stubbed."""
+    from skillberry_store.modules import vnfs_server_manager as mgr_mod
+    from skillberry_store.modules.vnfs_server import WebDavBackend
+
+    handlers = {
+        t: ObjectHandler(str(tmp_path / t), t)
+        for t in ("skill", "tool", "snippet", "vnfs")
+    }
+    monkeypatch.setattr(mgr_mod, "get_object_handler", lambda t: handlers[t])
+    monkeypatch.setattr(mgr_mod, "get_vnfs_directory", lambda: str(tmp_path / "vnfs"))
+    monkeypatch.setattr(WebDavBackend, "start", lambda self, path, port: None)
+    monkeypatch.setattr(WebDavBackend, "stop", lambda self: None)
+    return handlers
+
+
+def _skill_version(handlers, name, description="Fill PDF forms"):
+    tools = handlers["tool"]
+    tool_uuid = str(_uuidlib.uuid4())
+    tools.write_dict(
+        tool_uuid,
+        {
+            "uuid": tool_uuid,
+            "name": f"{name}_tool",
+            "module_name": "fill.py",
+            "programming_language": "python",
+        },
+    )
+    tools.write_file(tool_uuid, "fill.py", "def fill():\n    return 1\n")
+    skills = handlers["skill"]
+    uuid = str(_uuidlib.uuid4())
+    skills.write_dict(
+        uuid,
+        {
+            "uuid": uuid,
+            "name": name,
+            "description": description,
+            "parent": skills.get_cache_parent_for_head(uuid, name),
+            "tool_uuids": [tool_uuid],
+            "snippet_uuids": [],
+        },
+    )
+    skills.update_cache(uuid, new_name=name)
+    return uuid
+
+
+def _exported(server) -> dict:
+    root = Path(server.export_path)
+    return {
+        str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()
+    }
+
+
+def test_a_vnfs_created_with_a_name_exports_the_skill(vnfs_env):
+    from skillberry_store.modules.vnfs_server_manager import VirtualNfsServerManager
+
+    head = _skill_version(vnfs_env, "pdf", description="Version two")
+    manager = VirtualNfsServerManager()
+    ns = SimpleNamespace(
+        name="f",
+        uuid=str(_uuidlib.uuid4()),
+        port=None,
+        skill_uuid=None,
+        skill_uuid_or_name="pdf",
+        description="",
+        protocol="webdav",
+    )
+    server = manager.add_server(ns)
+    try:
+        files = _exported(server)
+        assert "pdf/SKILL.md" in files
+        assert b"Version two" in files["pdf/SKILL.md"]
+        assert server.served_uuid == head
+        assert server.skill_uuid_or_name == "pdf"
+        assert server.served_digest and server.served_digest.startswith("sha256:")
+    finally:
+        manager.cleanup_all_servers()
+
+
+def test_a_vnfs_whose_reference_resolves_to_nothing_serves_an_empty_tree(vnfs_env):
+    from skillberry_store.modules.vnfs_server_manager import VirtualNfsServerManager
+
+    manager = VirtualNfsServerManager()
+    ns = SimpleNamespace(
+        name="f",
+        uuid=str(_uuidlib.uuid4()),
+        port=None,
+        skill_uuid_or_name="nope",
+        description="",
+        protocol="webdav",
+    )
+    server = manager.add_server(ns)
+    try:
+        assert server.running
+        assert server.served_uuid is None
+        assert _exported(server) == {}
+    finally:
+        manager.cleanup_all_servers()
+
+
+def test_load_servers_migrates_a_legacy_record_and_persists_its_state(vnfs_env):
+    from skillberry_store.modules.vnfs_server_manager import VirtualNfsServerManager
+
+    head = _skill_version(vnfs_env, "pdf")
+    vnfs_uuid = str(_uuidlib.uuid4())
+    # Written before this feature: a name in skill_uuid, no skill_uuid_or_name.
+    vnfs_env["vnfs"].write_dict(
+        vnfs_uuid, {"uuid": vnfs_uuid, "name": "legacy", "skill_uuid": "pdf"}
+    )
+    manager = VirtualNfsServerManager()
+    try:
+        server = manager.get_server("legacy", vnfs_uuid)
+        assert server is not None
+        assert "pdf/SKILL.md" in _exported(server)
+        stored = vnfs_env["vnfs"].read_dict(vnfs_uuid)
+        assert stored["skill_uuid_or_name"] == "pdf"
+        assert stored["served_uuid"] == stored["skill_uuid"] == head
+        assert stored["served_digest"] == server.served_digest
+        assert stored["follow_status"] == "ok"
+    finally:
+        manager.cleanup_all_servers()
+
+
+def test_load_servers_does_not_rewrite_an_unchanged_record(vnfs_env):
+    from skillberry_store.modules.vnfs_server_manager import VirtualNfsServerManager
+
+    _skill_version(vnfs_env, "pdf")
+    vnfs_uuid = str(_uuidlib.uuid4())
+    vnfs_env["vnfs"].write_dict(
+        vnfs_uuid, {"uuid": vnfs_uuid, "name": "f", "skill_uuid_or_name": "pdf"}
+    )
+    VirtualNfsServerManager().cleanup_all_servers()
+    first = dict(vnfs_env["vnfs"].read_dict(vnfs_uuid))
+    with patch.object(vnfs_env["vnfs"], "write_dict") as write:
+        VirtualNfsServerManager().cleanup_all_servers()
+    write.assert_not_called()
+    assert vnfs_env["vnfs"].read_dict(vnfs_uuid) == first

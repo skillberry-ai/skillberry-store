@@ -415,6 +415,12 @@ def test_vmcp_narrow_shape():
         "_enhance",
         "running",
         "runtime",
+        # The skill binding, for the list page's Follows / Pinned / Update
+        # available labels (docs/update-channel.md §11.1).
+        "skill_uuid_or_name",
+        "update_policy",
+        "follow_status",
+        "pending_uuid",
     }
 
 
@@ -431,6 +437,11 @@ def test_vnfs_narrow_shape():
         "_enhance",
         "running",
         "export_path",
+        # The skill binding (docs/update-channel.md §11.1).
+        "skill_uuid_or_name",
+        "update_policy",
+        "follow_status",
+        "pending_uuid",
     }
 
 

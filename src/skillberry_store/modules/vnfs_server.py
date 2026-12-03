@@ -186,10 +186,17 @@ class VirtualNfsServer:
         uuid: Optional[str] = None,
     ):
         self.name = name
+        # The skill version this server serves (docs/update-channel.md §11.1).
         self.skill_uuid = skill_uuid
         self.description = description
         self.protocol = protocol
         self.uuid = uuid or name
+        # Binding and served state, set by the manager. Kept on the runtime so
+        # that finding the servers a skill change affects is a scan of the
+        # runtime servers, with no separate index to keep consistent (§11.4).
+        self.skill_uuid_or_name: Optional[str] = None
+        self.update_policy: str = "auto"
+        self.served_digest: Optional[str] = None
 
         if port is None:
             self.port = self._find_available_port()
@@ -235,12 +242,21 @@ class VirtualNfsServer:
         snippets: List[Dict],
         tool_modules: Optional[Dict[str, str]] = None,
     ) -> None:
-        """Generate files then start the backend server."""
-        from skillberry_store.tools.anthropic.exporter import export_skill_to_directory
+        """Generate files then start the backend server.
 
-        export_skill_to_directory(
-            skill, tools, snippets, str(self.export_path), tool_modules
+        Builds the tree once and uses that one build for both the content digest
+        and the files written, so the digest is exactly what is served (§11.3).
+        An empty ``skill`` serves an empty tree.
+        """
+        from skillberry_store.tools.anthropic.exporter import (
+            build_skill_files,
+            tree_digest,
+            write_skill_files,
         )
+
+        files = build_skill_files(skill, tools, snippets, tool_modules)
+        self.served_digest = tree_digest(files)
+        write_skill_files(files, str(self.export_path))
         self.backend.start(str(self.export_path), self.port)
         self.running = True
         logger.info(
@@ -272,6 +288,11 @@ class VirtualNfsServer:
             skill, tools, snippets, str(self.export_path), tool_modules
         )
         logger.info(f"VirtualNfsServer '{self.name}' files refreshed")
+
+    @property
+    def served_uuid(self) -> Optional[str]:
+        """The skill version this server serves; the same as ``skill_uuid``."""
+        return self.skill_uuid
 
     def to_dict(self) -> Dict:
         return {

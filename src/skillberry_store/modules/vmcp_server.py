@@ -1,3 +1,5 @@
+import hashlib
+import json
 import logging
 import os
 import socket
@@ -6,7 +8,19 @@ from dataclasses import dataclass
 
 from prometheus_client import Counter, Histogram
 from pydantic import Field
-from typing import Annotated, Any, Callable, List, Optional, Protocol
+from typing import (
+    Annotated,
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    Mapping,
+    Optional,
+    Protocol,
+    Tuple,
+    Union,
+)
 
 from mcp.server.fastmcp import FastMCP
 from skillberry_store.modules.object_handler import get_object_handler
@@ -65,6 +79,69 @@ def _patch_sse_starlette_for_multi_loop() -> None:
 
 
 _patch_sse_starlette_for_multi_loop()
+
+
+# The tool-manifest fields that shape the MCP tool a client sees, or how the tool
+# executes (docs/update-channel.md §11.3). ``tool_dict_to_mcp_tool`` builds the
+# MCP tool from ``name``, ``description`` and ``params`` (every other key is an
+# extra that ``mcp.types.Tool`` ignores), and ``_HandlerToolSource.execute``
+# uses ``name``, ``module_name``, ``uuid`` and ``dependencies``. ``uuid`` is
+# included because execution reads the module by the pinned manifest's UUID: a
+# new skill version that points at new tool versions with identical content
+# must still swap, or the server would keep running the old tool versions and
+# fail once they are deleted. An allowlist, not a denylist, so a new metadata
+# field can never cause a spurious refresh.
+SURFACE_TOOL_FIELDS: Tuple[str, ...] = (
+    "uuid",
+    "name",
+    "description",
+    "params",
+    "returns",
+    "packaging_format",
+    "packaging_params",
+    "module_name",
+    "dependencies",
+)
+SURFACE_SNIPPET_FIELDS: Tuple[str, ...] = ("name", "description", "content")
+
+
+def surface_digest(
+    tool_manifests: Union[Mapping[str, dict], Iterable[dict]],
+    tool_modules: Mapping[str, Optional[str]],
+    snippets: Iterable[dict],
+) -> str:
+    """Content digest of what a vMCP server serves (docs/update-channel.md §11.3).
+
+    Hashes the canonical JSON (sorted keys, compact separators) of the
+    allowlisted fields of each tool plus its module source, and of each
+    snippet served as a prompt, both sorted by name.
+
+    Args:
+        tool_manifests: Tool manifests, as a ``name -> manifest`` mapping (the
+            shape of ``VirtualMcpServer._tool_manifests``) or an iterable.
+        tool_modules: ``tool name -> module source`` (``None`` when unreadable).
+        snippets: Snippet dicts served as prompts.
+    """
+    manifests = (
+        list(tool_manifests.values())
+        if isinstance(tool_manifests, Mapping)
+        else list(tool_manifests)
+    )
+    tools = []
+    for manifest in manifests:
+        entry = {k: manifest.get(k) for k in SURFACE_TOOL_FIELDS}
+        entry["module"] = tool_modules.get(manifest.get("name"))
+        tools.append(entry)
+    tools.sort(key=lambda t: str(t.get("name")))
+    prompts = [{k: s.get(k) for k in SURFACE_SNIPPET_FIELDS} for s in snippets]
+    prompts.sort(key=lambda p: str(p.get("name")))
+    canonical = json.dumps(
+        {"tools": tools, "prompts": prompts},
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 class ToolSource(Protocol):
@@ -128,6 +205,16 @@ class _HandlerToolSource:
     def get_manifest(self, uuid: str) -> dict:
         return self.handler.read_dict(uuid)
 
+    def read_module(self, manifest: dict) -> Any:
+        """Read a tool's module source from its UUID subdirectory.
+
+        The one read both execution and the surface digest use, so the digest
+        hashes exactly the source a call would run (§11.3).
+        """
+        return self.handler.read_file(
+            manifest.get("uuid"), manifest.get("module_name"), raw_content=True
+        )
+
     async def execute(self, manifest: dict, parameters: dict, env_id: str) -> dict:
         from skillberry_store.modules.file_executor import FileExecutor
         from skillberry_store.services.registry import get_service
@@ -144,9 +231,7 @@ class _HandlerToolSource:
             raise ValueError(f"Tool '{tool_name}' has no uuid in cached manifest")
 
         # Read the module file from the tool's UUID subdirectory.
-        module_content = self.handler.read_file(
-            tool_uuid, module_name, raw_content=True
-        )
+        module_content = self.read_module(manifest)
         if not isinstance(module_content, str):
             raise ValueError(f"Could not read module for tool '{tool_name}'")
 
@@ -343,6 +428,27 @@ class VirtualMcpServer:
             port += 1
         return port
 
+    def _read_manifests(self, tool_uuids: List[str]) -> Dict[str, dict]:
+        """Resolve tool UUIDs to a fresh ``name -> manifest`` dict.
+
+        Pure data resolution — no FastMCP involvement, no mutation of the
+        server's cache — so it serves both ``_load_manifests`` and
+        :meth:`gather_surface`.
+        """
+        manifests: Dict[str, dict] = {}
+        for tool_uuid in tool_uuids:
+            try:
+                tool_dict = self.tool_source.get_manifest(tool_uuid)
+                tool_name = tool_dict.get("name")
+                if not tool_name:
+                    logger.warning("Tool UUID %s has no name; skipping", tool_uuid)
+                    continue
+                manifests[tool_name] = tool_dict
+                logger.debug("Loaded tool UUID %s as '%s'", tool_uuid, tool_name)
+            except Exception as e:
+                logging.warning(f"Failed to get tool UUID {tool_uuid}: {e}")
+        return manifests
+
     def _load_manifests(self) -> dict:
         """Resolve this server's tool UUIDs to manifests and cache them.
 
@@ -355,19 +461,47 @@ class VirtualMcpServer:
             dict: the cache, mapping tool name -> manifest.
         """
         logger.debug("Loading manifests for tool UUIDs: %s", self.tool_uuids)
-        for tool_uuid in self.tool_uuids:
-            try:
-                tool_dict = self.tool_source.get_manifest(tool_uuid)
-                tool_name = tool_dict.get("name")
-                if not tool_name:
-                    logger.warning("Tool UUID %s has no name; skipping", tool_uuid)
-                    continue
-                self._tool_manifests[tool_name] = tool_dict
-                logger.debug("Loaded tool UUID %s as '%s'", tool_uuid, tool_name)
-            except Exception as e:
-                logging.warning(f"Failed to get tool UUID {tool_uuid}: {e}")
+        self._tool_manifests.update(self._read_manifests(self.tool_uuids))
         logger.debug("Loaded %d tool manifest(s)", len(self._tool_manifests))
         return self._tool_manifests
+
+    def gather_surface(
+        self,
+        tool_uuids: Optional[List[str]] = None,
+        snippet_uuids: Optional[List[str]] = None,
+    ) -> Tuple[Dict[str, dict], Dict[str, Optional[str]], List[dict]]:
+        """Gather the inputs of :func:`surface_digest` for a set of UUIDs.
+
+        Defaults to the UUIDs this server serves. This is the single gathering
+        path for every digest, at startup and on refresh, so the two can never
+        disagree and cause a spurious refresh after a boot (§11.3).
+
+        Returns:
+            ``(tool_manifests, tool_modules, snippets)``.
+        """
+        tool_uuids = self.tool_uuids if tool_uuids is None else tool_uuids
+        snippet_uuids = self.snippet_uuids if snippet_uuids is None else snippet_uuids
+        manifests = self._read_manifests(tool_uuids)
+        modules: Dict[str, Optional[str]] = {}
+        read_module = getattr(self.tool_source, "read_module", None)
+        for tool_name, manifest in manifests.items():
+            content = None
+            if read_module is not None:
+                try:
+                    content = read_module(manifest)
+                except Exception as e:
+                    logger.warning(f"Could not read module for tool '{tool_name}': {e}")
+            modules[tool_name] = content if isinstance(content, str) else None
+        snippets = self._read_snippets(snippet_uuids)
+        return manifests, modules, snippets
+
+    def compute_surface_digest(
+        self,
+        tool_uuids: Optional[List[str]] = None,
+        snippet_uuids: Optional[List[str]] = None,
+    ) -> str:
+        """:func:`surface_digest` of what these UUIDs (default: this server) serve."""
+        return surface_digest(*self.gather_surface(tool_uuids, snippet_uuids))
 
     def tool_names(self) -> List[str]:
         """Names of the tools this server serves, as registered."""
@@ -402,9 +536,13 @@ class VirtualMcpServer:
         Returns:
             List[dict]: A list of snippet dictionaries
         """
-        logger.debug("Loading snippet UUIDs: %s", self.snippet_uuids)
+        return self._read_snippets(self.snippet_uuids)
+
+    def _read_snippets(self, snippet_uuids: List[str]) -> List[dict]:
+        """Resolve snippet UUIDs to snippet dicts, skipping unreadable ones."""
+        logger.debug("Loading snippet UUIDs: %s", snippet_uuids)
         snippets = []
-        for snippet_uuid in self.snippet_uuids:
+        for snippet_uuid in snippet_uuids:
             try:
                 snippet_dict = self.snippet_source.get_manifest(snippet_uuid)
                 logger.debug(

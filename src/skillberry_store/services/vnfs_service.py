@@ -10,6 +10,16 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from prometheus_client import Counter
 
 from skillberry_store.modules.object_handler import ObjectHandler
+from skillberry_store.modules.skill_binding import (
+    carry_over_state,
+    merge_skill_reference,
+    migrate_legacy_record,
+    pinned_skill_uuid,
+    record_served_state,
+    resolve_binding,
+    skill_reference,
+)
+from skillberry_store.schemas.skill_binding import DEFAULT_UPDATE_POLICY
 from skillberry_store.utils.utils import generate_or_validate_uuid
 
 if TYPE_CHECKING:
@@ -29,23 +39,40 @@ start_vnfs_counter = Counter(f"{prom_prefix}start_counter", "vNFS start operatio
 search_vnfs_counter = Counter(f"{prom_prefix}search_counter", "vNFS search operations")
 
 
-def _to_ns(data: Dict[str, Any]) -> SimpleNamespace:
+def _to_ns(data: Dict[str, Any], served_uuid: Optional[str]) -> SimpleNamespace:
     """Build a SimpleNamespace with attributes needed by VirtualNfsServerManager.add_server.
     
     Args:
         data: Dictionary containing vNFS server configuration.
+        served_uuid: The skill version to serve, already resolved through
+            :func:`resolve_binding`, or ``None`` to serve nothing.
         
     Returns:
-        SimpleNamespace: Object with name, uuid, port, skill_uuid, description, and protocol attributes.
+        SimpleNamespace: Object with name, uuid, port, the skill binding,
+            description, and protocol attributes.
     """
     return SimpleNamespace(
         name=data.get("name"),
         uuid=data.get("uuid"),
         port=data.get("port"),
-        skill_uuid=data.get("skill_uuid"),
+        skill_uuid=served_uuid,
+        skill_uuid_or_name=data.get("skill_uuid_or_name"),
+        served_uuid=served_uuid,
+        update_policy=data.get("update_policy") or DEFAULT_UPDATE_POLICY,
         description=data.get("description") or "",
         protocol=data.get("protocol", "webdav"),
     )
+
+
+def _policy_value(value: Any) -> Optional[str]:
+    """The plain string of an ``UpdatePolicy`` (or ``None``)."""
+    return getattr(value, "value", value) or None
+
+
+def _skills_handler():
+    from skillberry_store.services.registry import get_service
+
+    return get_service("skill").handler
 
 
 class VnfsService:
@@ -124,6 +151,13 @@ class VnfsService:
                 raise ObjectAlreadyExistsError(
                     f"vNFS server with UUID '{data['uuid']}' already exists"
                 )
+            # The skill reference (§11.1): a name follows, a UUID pins. On
+            # create, skill_uuid is always the deprecated alias.
+            data["skill_uuid_or_name"] = merge_skill_reference(data)
+            data["update_policy"] = (
+                _policy_value(data.get("update_policy")) or DEFAULT_UPDATE_POLICY
+            )
+            served_uuid = self._resolve_served_uuid(data, must_exist=True)
             now = datetime.now(timezone.utc).isoformat()
             data.setdefault("created_at", now)
             data["modified_at"] = now
@@ -132,7 +166,7 @@ class VnfsService:
                     data["uuid"], data["name"]
                 )
             try:
-                server = self.server_manager.add_server(_to_ns(data))
+                server = self.server_manager.add_server(_to_ns(data, served_uuid))
             except ValueError as e:
                 msg = str(e).lower()
                 if "port" in msg and (
@@ -143,10 +177,9 @@ class VnfsService:
                     raise PortConflictError(str(e))
                 raise
             data["port"] = server.port
+            record_served_state(data, served_uuid, server.served_digest, now)
             self.handler.write_dict(data["uuid"], data)
-            if data.get("skill_uuid"):
-                from skillberry_store.services.registry import get_service
-                get_service("skill").add_dependent("vnfs", data["uuid"], [data["skill_uuid"]])
+            self._register_dependent(data)
             if data.get("name"):
                 self.handler.update_cache(data["uuid"], new_name=data["name"])
             if self.handler.descriptions and data.get("description"):
@@ -155,11 +188,47 @@ class VnfsService:
                 f"vNFS server '{data.get('name')}' created on port {server.port}"
             )
             return data
-        except ValueError:
+        except (KeyError, ValueError):
             raise
         except Exception as exc:
             logger.error(f"Error creating vnfs server '{data.get('name')}': {exc}")
             raise
+
+    def _resolve_served_uuid(
+        self, record: Dict[str, Any], must_exist: bool
+    ) -> Optional[str]:
+        """The skill version ``record`` should serve now (§11.2).
+
+        Args:
+            record: A record carrying ``skill_uuid_or_name``.
+            must_exist: When the caller sets the reference (create, or an update
+                that changes it), a reference that resolves to nothing is an
+                error. Otherwise it is R4: the server serves nothing and reports
+                ``skill_not_found``.
+
+        Raises:
+            KeyError: ``must_exist`` and the reference resolves to nothing (404).
+        """
+        ref = skill_reference(record)
+        if not ref:
+            return None
+        served_uuid = resolve_binding(record, _skills_handler())
+        if served_uuid is None and must_exist:
+            raise KeyError(f"Skill '{ref}' not found")
+        return served_uuid
+
+    @staticmethod
+    def _register_dependent(record: Dict[str, Any]) -> None:
+        """Register a dependent on the pinned skill only (R8).
+
+        A follower registers none, so deleting a version of its line (for
+        example the HEAD, as a rollback) is not blocked; R4 handles it.
+        """
+        pinned = pinned_skill_uuid(record)
+        if pinned:
+            from skillberry_store.services.registry import get_service
+
+            get_service("skill").add_dependent("vnfs", record["uuid"], [pinned])
 
     def _safe_read(self, uuid: str, label: str) -> Dict[str, Any]:
         """Safely read a vNFS server dictionary with error handling.
@@ -420,13 +489,36 @@ class VnfsService:
         try:
             uuid = self._resolve_uuid(uuid_or_name)
             with self.handler.write_lock(uuid):
-                existing = self.handler.read_dict(uuid)
+                # A copy: read_dict hands out the live dict-cache entry.
+                existing = dict(self.handler.read_dict(uuid))
+                migrate_legacy_record(existing)
                 old_name = existing.get("name")
                 old_parent = existing.get("parent")
                 server_uuid = existing.get("uuid")
-                data["modified_at"] = datetime.now(timezone.utc).isoformat()
+                # §11.1: a skill_uuid equal to the served version is "unchanged",
+                # so a read-modify-write by an old client keeps a follower
+                # following. An omitted reference or policy keeps the stored one.
+                data["skill_uuid_or_name"] = merge_skill_reference(data, existing)
+                data["update_policy"] = (
+                    _policy_value(data.get("update_policy"))
+                    or existing.get("update_policy")
+                    or DEFAULT_UPDATE_POLICY
+                )
+                reference_changed = skill_reference(data) != skill_reference(existing)
+                served_uuid = self._resolve_served_uuid(
+                    data, must_exist=reference_changed
+                )
+                carry_over_state(existing, data)
+                now = datetime.now(timezone.utc).isoformat()
+                data["modified_at"] = now
                 if not data.get("uuid"):
                     data["uuid"] = server_uuid
+                # An update that omits the name keeps it, like the skill
+                # reference (§11.1). Today's GUI sends no name on update; storing
+                # None put the runtime under a key that remove_server could not
+                # find again, so every such edit leaked a server and its port.
+                if not data.get("name"):
+                    data["name"] = old_name
                 new_name = data.get("name")
                 if new_name:
                     data["parent"] = self.handler.get_cache_parent_for_head(
@@ -436,15 +528,13 @@ class VnfsService:
                     self.server_manager.remove_server(old_name or "", server_uuid or "")
                 except Exception as e:
                     logger.warning(f"Could not stop old runtime server: {e}")
-                server = self.server_manager.add_server(_to_ns(data))
+                server = self.server_manager.add_server(_to_ns(data, served_uuid))
                 data["port"] = server.port
+                record_served_state(data, served_uuid, server.served_digest, now)
                 from skillberry_store.services.registry import get_service
                 get_service("skill").remove_dependent("vnfs", uuid)
                 self.handler.write_dict(data["uuid"] or "", data)
-                if data.get("skill_uuid"):
-                    get_service("skill").add_dependent(
-                        "vnfs", data["uuid"] or uuid, [data["skill_uuid"]]
-                    )
+                self._register_dependent({**data, "uuid": data["uuid"] or uuid})
                 if new_name and old_name:
                     self.handler.update_cache(
                         data["uuid"] or "",
@@ -487,7 +577,8 @@ class VnfsService:
         try:
             vnfs_uuid = self._resolve_uuid(uuid_or_name)
             with self.handler.write_lock(vnfs_uuid):
-                vnfs_data = self.handler.read_dict(vnfs_uuid)
+                # A copy: read_dict hands out the live dict-cache entry.
+                vnfs_data = dict(self.handler.read_dict(vnfs_uuid))
                 server_name = vnfs_data.get("name", "")
                 server_uuid = vnfs_data.get("uuid", "")
                 try:
@@ -496,7 +587,19 @@ class VnfsService:
                         return existing, True
                 except Exception:
                     pass
-                server = self.server_manager.add_server(_to_ns(vnfs_data))
+                migrated = migrate_legacy_record(vnfs_data)
+                # The restart rule (§11.5): a reference that no longer resolves
+                # serves nothing and reports skill_not_found (R4).
+                served_uuid = self._resolve_served_uuid(vnfs_data, must_exist=False)
+                server = self.server_manager.add_server(_to_ns(vnfs_data, served_uuid))
+                now = datetime.now(timezone.utc).isoformat()
+                if (
+                    record_served_state(
+                        vnfs_data, served_uuid, server.served_digest, now
+                    )
+                    or migrated
+                ):
+                    self.handler.write_dict(vnfs_uuid, vnfs_data)
                 logger.info(f"vNFS server '{server_name}' started on port {server.port}")
                 return server, False
         except (KeyError, ValueError):

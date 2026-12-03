@@ -2,9 +2,16 @@ import json
 import logging
 import os
 import threading
+from datetime import datetime, timezone
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
+from skillberry_store.modules.skill_binding import (
+    migrate_legacy_record,
+    record_served_state,
+    resolve_binding,
+    skill_reference,
+)
 from skillberry_store.modules.vmcp_server import VirtualMcpServer
 from skillberry_store.modules.object_handler import get_object_handler
 from skillberry_store.tools.configure import get_vmcp_directory
@@ -57,6 +64,9 @@ class VirtualMcpServerManager:
         tools: list,
         snippets: Optional[list] = None,
         env_id: str = "",
+        skill_uuid_or_name: Optional[str] = None,
+        served_uuid: Optional[str] = None,
+        update_policy: Optional[str] = None,
     ) -> VirtualMcpServer:
         """Add a new virtual MCP server.
 
@@ -68,9 +78,13 @@ class VirtualMcpServerManager:
             tools: List of tool UUIDs to include in the server.
             snippets: List of snippet UUIDs to include as prompts in the server (optional).
             env_id: A string representing the environment id to be used for this server (Optional).
+            skill_uuid_or_name: The server's skill reference (§11.1).
+            served_uuid: The skill version ``tools`` and ``snippets`` come from.
+            update_policy: ``auto`` or ``notify``.
 
         Returns:
-            VirtualMcpServer: The created virtual MCP server instance.
+            VirtualMcpServer: The created virtual MCP server instance. Its
+                ``served_uuid`` and ``served_digest`` say what it serves.
 
         Raises:
             Exception: If error occurred
@@ -90,12 +104,55 @@ class VirtualMcpServerManager:
                 app=self.app,
                 env_id=env_id,
             )
+            self._set_binding(
+                server, uuid, skill_uuid_or_name, served_uuid, update_policy
+            )
             self.servers[server.name] = server
 
             logger.info(
                 f"Added and started new vmcp_server: {runtime_server_name} on port {server.port} with {len(tools)} tool UUIDs and {len(snippets or [])} snippet UUIDs"
             )
             return server
+
+    @staticmethod
+    def _set_binding(
+        server: VirtualMcpServer,
+        uuid: str,
+        skill_uuid_or_name: Optional[str],
+        served_uuid: Optional[str],
+        update_policy: Optional[str],
+    ) -> None:
+        """Record the binding and served state on a runtime server.
+
+        Kept on the runtime so that finding the servers a skill change affects
+        is a scan of the runtime servers (§11.4). The digest is computed through
+        ``gather_surface``, the single gathering path (§11.3).
+        """
+        server.vmcp_uuid = uuid
+        server.skill_uuid_or_name = skill_uuid_or_name
+        server.served_uuid = served_uuid
+        server.update_policy = update_policy or "auto"
+        server.served_digest = server.compute_surface_digest()
+
+    def resolve_skill_members(
+        self, skill_uuid: Optional[str]
+    ) -> Tuple[List[str], List[str]]:
+        """Tool and snippet UUIDs of a resolved skill version.
+
+        ``skill_uuid`` is a version UUID returned by :func:`resolve_binding`, or
+        ``None``. A skill that cannot be read serves nothing.
+        """
+        if not skill_uuid:
+            return [], []
+        try:
+            skill_dict = self.skills_handler.read_dict(skill_uuid)
+        except Exception as e:
+            logger.error(f"Error resolving skill {skill_uuid}: {e}")
+            return [], []
+        return (
+            list(skill_dict.get("tool_uuids") or []),
+            list(skill_dict.get("snippet_uuids") or []),
+        )
 
     def remove_server(self, name: str, uuid: str):
         """Remove a virtual MCP server.
@@ -188,33 +245,30 @@ class VirtualMcpServerManager:
             vmcp_resources = self.vmcp_handler.list_all_dicts()
 
             for vmcp_data in vmcp_resources:
+                # A copy: list_all_dicts hands out the live dict-cache entries,
+                # and loading may migrate the record and update its state.
+                vmcp_data = dict(vmcp_data)
                 name = vmcp_data.get("name", "unknown")
                 uuid = vmcp_data.get("uuid", "")
                 try:
                     # Extract the necessary fields to start the server
                     description = vmcp_data.get("description", "")
                     port = vmcp_data.get("port")
-                    skill_uuid = vmcp_data.get("skill_uuid")
 
-                    # Get tool and snippet UUIDs from skill_uuid
-                    tool_uuids = []
-                    snippet_uuids = []
-                    if skill_uuid:
+                    # §11.7.2: migrate a legacy record, then resolve through the
+                    # same lookup every other reference uses. A record holding a
+                    # name in skill_uuid used to come back with no tools,
+                    # because read_dict accepts a UUID only; it now follows
+                    # that name (D12).
+                    migrated = migrate_legacy_record(vmcp_data)
+                    served_uuid = resolve_binding(vmcp_data, self.skills_handler)
+                    tool_uuids, snippet_uuids = self.resolve_skill_members(served_uuid)
+                    if skill_reference(vmcp_data):
                         logger.info(
-                            f"Resolving tools and snippets for skill_uuid: {skill_uuid} during server load"
+                            f"Resolved skill '{skill_reference(vmcp_data)}' to "
+                            f"{served_uuid} with {len(tool_uuids)} tool UUIDs and "
+                            f"{len(snippet_uuids)} snippet UUIDs during server load"
                         )
-                        try:
-                            # Read skill dict by UUID
-                            skill_dict = self.skills_handler.read_dict(skill_uuid)
-                            tool_uuids = skill_dict.get("tool_uuids", [])
-                            snippet_uuids = skill_dict.get("snippet_uuids", [])
-                            logger.info(
-                                f"Found skill '{skill_dict.get('name')}' with {len(tool_uuids)} tool UUIDs and {len(snippet_uuids)} snippet UUIDs"
-                            )
-                        except Exception as e:
-                            logger.error(
-                                f"Error resolving tools and snippets for skill_uuid {skill_uuid}: {e}"
-                            )
 
                     # Start the runtime server with UUIDs (not names)
                     # Use composite name for uniqueness
@@ -230,9 +284,19 @@ class VirtualMcpServerManager:
                             app=self.app,
                             env_id="",
                         )
+                        self._set_binding(
+                            server,
+                            uuid,
+                            skill_reference(vmcp_data),
+                            served_uuid,
+                            vmcp_data.get("update_policy"),
+                        )
                         self.servers[server.name] = server
                         logger.info(
                             f"Loaded and started vmcp_server: {server.name} on port {server.port} with {len(tool_uuids)} tool UUIDs and {len(snippet_uuids)} snippet UUIDs"
+                        )
+                        self._persist_served_state(
+                            vmcp_data, served_uuid, server.served_digest, migrated
                         )
                 except Exception as e:
                     logger.error(f"Failed to load vmcp_server '{name}': {str(e)}")
@@ -242,6 +306,30 @@ class VirtualMcpServerManager:
             )
         except Exception as e:
             logger.error(f"Failed to load vmcp_servers from directory. Error: {str(e)}")
+
+    def _persist_served_state(
+        self,
+        data: Dict[str, Any],
+        served_uuid: Optional[str],
+        served_digest: Optional[str],
+        migrated: bool,
+    ) -> None:
+        """Write the served state of a loaded server back to its record.
+
+        Written only when something changed, so an unchanged store is not
+        rewritten on every boot.
+        """
+        now = datetime.now(timezone.utc).isoformat()
+        changed = record_served_state(data, served_uuid, served_digest, now)
+        if not (changed or migrated):
+            return
+        try:
+            self.vmcp_handler.write_dict(data["uuid"], data)
+        except Exception as e:
+            logger.warning(
+                f"Could not persist the served state of vmcp_server "
+                f"'{data.get('name')}': {e}"
+            )
 
     def cleanup_all_servers(self):
         """Stop and cleanup all running virtual MCP servers.

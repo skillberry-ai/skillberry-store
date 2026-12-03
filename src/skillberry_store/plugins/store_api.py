@@ -692,20 +692,11 @@ class StoreAPI:
         if not self.vmcp_service:
             return False
         try:
-            uuid = self.vmcp_service._resolve_uuid(uuid_or_name)
-            d = self.vmcp_service.handler.read_dict(uuid)
-            tool_uuids, snippet_uuids = self.vmcp_service._resolve_skill_uuids(
-                d.get("skill_uuid")
-            )
-            self.vmcp_service.server_manager.add_server(
-                name=d.get("name", ""),
-                uuid=d.get("uuid", ""),
-                description=d.get("description", ""),
-                port=d.get("port"),
-                tools=tool_uuids,
-                snippets=snippet_uuids,
-                env_id=env_id,
-            )
+            # Delegate rather than duplicate: VmcpService.start resolves the
+            # skill reference (a name follows its HEAD) and records the served
+            # state, so the two paths cannot disagree (docs/update-channel.md
+            # §11.2.1).
+            self.vmcp_service.start(uuid_or_name, env_id=env_id)
             return True
         except Exception as e:
             logger.error(f"Failed to start vMCP {uuid_or_name}: {e}")

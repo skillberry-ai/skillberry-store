@@ -708,7 +708,7 @@ Decisions taken in review. They are listed so the implementation does not reopen
 |---|---|---|---|
 | `skill_uuid_or_name` (**new**, canonical) | `Optional[str]` | `None` | The skill reference, `uuid_or_name` (R0). A UUID pins, a name follows (R1) |
 | `skill_uuid` (**kept**, deprecated alias) | `Optional[str]` | `None` | In a request: a deprecated alias of `skill_uuid_or_name`, with the same parsing, so existing clients, the GUI and the SDK keep working; see the update rule below. In a response: the version served |
-| `update_policy` (**new**) | `UpdatePolicy` (`"auto"` \| `"notify"`) | `"auto"` | §10.3 R2 |
+| `update_policy` (**new**) | `Optional[UpdatePolicy]` (`"auto"` \| `"notify"`) | unset: `"auto"` on create; on update, the stored policy is kept | §10.3 R2. Unset rather than defaulting to `"auto"` in the schema, for the same reason as the `skill_uuid` rule below: an old client's read-modify-write must not reset `notify` to `auto` |
 
 **Why this name.** Every other place that takes a name-or-UUID reference spells it `uuid_or_name`:
 233 occurrences across `fast_api/`, `services/`, `schemas/` and the plugins, with no other
@@ -788,7 +788,7 @@ The gap is in the **server managers**, which resolve the skill themselves:
 
 | Code path | Reads the skill with | Effect of a name |
 |---|---|---|
-| `VirtualNfsServerManager._resolve_skill`, used by `add_server` (create, update, start) and `load_servers` ([vnfs_server_manager.py:203-265](../src/skillberry_store/modules/vnfs_server_manager.py#L203-L265)) | `skills_handler.read_dict(skill_uuid)` | the read fails, the error is logged, and the server **starts with an empty export**. No error reaches the caller |
+| `VirtualNfsServerManager._resolve_skill`, used by `add_server` (create, update, start) and `load_servers` ([vnfs_server_manager.py:203-265](../src/skillberry_store/modules/vnfs_server_manager.py#L203-L265)) | `skills_handler.read_dict(skill_uuid)` | the read fails and the error is logged. The exporter is then handed an empty skill, raises `KeyError: 'name'`, and the server **fails to start** (a 500 on create; skipped on load). Found while implementing stage 1; the design first assumed an empty export |
 | `VirtualMcpServerManager.load_servers` ([vmcp_server_manager.py:197-216](../src/skillberry_store/modules/vmcp_server_manager.py#L197-L216)) | `skills_handler.read_dict(skill_uuid)` | after a restart, the server comes back **with no tools** |
 | `VmcpService._resolve_skill_uuids` (create, update, start; [vmcp_service.py:94-124](../src/skillberry_store/services/vmcp_service.py#L94-L124)) | `get_service("skill").get(...)`, which resolves names | works, but resolves once, so the server stays on that version |
 
@@ -865,8 +865,11 @@ It returns `"sha256:" + sha256(build_deterministic_zip(files))`.
 (`sort_keys=True`, compact separators) of:
 
 - **for each tool**, sorted by name: an allowlist of the manifest fields that shape the MCP tool or
-  its execution, plus the tool's module source. The allowlist is `name`, `description`, `params`,
-  `returns`, `packaging_format`, `packaging_params`, `module_name` and `dependencies`. It was
+  its execution, plus the tool's module source. The allowlist is `uuid`, `name`, `description`,
+  `params`, `returns`, `packaging_format`, `packaging_params`, `module_name` and `dependencies`.
+  `uuid` was added in stage 1: execution reads the module by the pinned manifest's UUID, so a new
+  skill version pointing at new tool versions with identical content must still swap, or the
+  server would keep running the old tool versions and fail once they are deleted. It was
   checked against the code:
   - `tool_dict_to_mcp_tool` builds the MCP tool from `name`, `description` and `params`, and passes
     every other key as an extra to `mcp.types.Tool`, which ignores unknown ones;
@@ -1298,7 +1301,7 @@ complete brief.
 
 Commit the research and Parts II–IV, and push. **Done.**
 
-#### Stage 1: name-or-UUID skill reference, policy and stored state, with no refresh yet
+#### Stage 1: name-or-UUID skill reference, policy and stored state, with no refresh yet — done ("Accept a skill name or UUID for vNFS and vMCP servers; a name follows, a UUID pins")
 
 *Implements §11.1, §11.2, §11.5 (first build only), §11.7.2 and the API fields in §11.8.*
 `update_policy` is accepted and stored in this stage, but every server behaves as `auto` until
@@ -1378,6 +1381,39 @@ stage 4 implements `notify`. Since stage 1 has no refresh, that only matters aft
   - deleting the followed skill's HEAD is no longer blocked (not 409), while deleting a pinned
     server's skill is still 409.
 - **Commit:** "Accept a skill name or UUID for vNFS and vMCP servers; a name follows, a UUID pins".
+- **Implementation notes** (decisions made while implementing; the design text above is updated
+  to match):
+  - **Boot-time dependents.** `_bootstrap_dependency_managers` (`object_handler.py`) rebuilds the
+    skill dependents from disk at boot, and keyed them on `skill_uuid`. Followers carry
+    `skill_uuid` too, so a restart would have re-blocked deleting a followed HEAD. It now migrates
+    each record in memory and registers a dependent only for a pinned server (R8), with a unit test.
+  - **`update_policy` is optional in the request** (§11.1): unset means `auto` on create and "keep"
+    on update.
+  - **`uuid` is in the vMCP surface allowlist** (§11.3).
+  - **Start of a follower whose name is gone** follows the restart rule (R4): it starts serving
+    nothing with `follow_status = skill_not_found`, rather than 404. A 404 is answered when a
+    create, or an update that changes the reference, names a skill that does not exist (§11.1).
+    An update that keeps the reference follows R4 as well.
+  - **No reference** (a server with no skill): `follow_status` is `null`, and nothing is served.
+  - **The dict cache hands out live entries** (`read_dict`, `list_all_dicts`). The services and
+    managers copy a record before migrating or updating it.
+  - `VirtualNfsServer` and `VirtualMcpServer` carry `skill_uuid_or_name`, `served_uuid`,
+    `served_digest` and `update_policy`, set by the managers, so stage 2 can find affected servers
+    by scanning the runtime servers (§11.4). `VirtualMcpServer.gather_surface` is the one
+    gathering path for the vMCP digest, and execution and the digest read a tool's module through
+    the same `_HandlerToolSource.read_module`.
+  - **Pre-existing bug, fixed here because the old-client round trip depends on it:** today's GUI
+    sends no `name` on a vNFS or vMCP update (`services/api.ts`), and the update stored
+    `name: null`. The runtime was then registered as `None_<uuid>`, while the next update, delete
+    or start looked for `_<uuid>`, so the old server was never stopped and kept its port. An update
+    that omits `name` now keeps the stored name, like the skill reference.
+  - **e2e port range.** A stopped server can leave its port in TIME_WAIT, and the port checks bind
+    without `SO_REUSEADDR`, so `test_skill_follow.py` auto-assigns from 12000 (vNFS) and 12500
+    (vMCP), away from the fixed ports other e2e modules use (9000–11101).
+  - **Environment:** the tests run on Python 3.11, as CI does. ShenanigaNFS imports `xdrlib`,
+    which Python 3.13 removed, so NFS cannot run on 3.13. The installed versions are
+    `mcp` 1.30.0 and `wsgidav` 4.4.1, newer than the 1.29.0 and 4.3.3 this design was checked
+    against; stages 2 and 5 re-verify the internals they rely on.
 
 #### Stage 2: automatic refresh for vNFS over WebDAV
 
