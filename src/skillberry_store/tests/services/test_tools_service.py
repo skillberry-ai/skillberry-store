@@ -366,3 +366,86 @@ def test_find_dependencies_returns_empty_for_no_deps():
     svc = ToolsService(_handler())
     result = svc.find_dependencies([], "t1")
     assert result == set()
+
+
+# ── set_module freshness (docs/update-channel.md §11.4, D14) ──────────
+
+
+def test_set_module_bumps_modified_at_and_emits_content_updated():
+    h = _handler()
+    svc = ToolsService(h)
+    with patch("skillberry_store.services.tools_service.emit_content_updated") as emit:
+        svc.set_module("t1", "print('fixed')\n")
+    h.write_dict.assert_called_once()
+    uuid, written = h.write_dict.call_args.args
+    assert uuid == "cccc-3333"
+    assert written["modified_at"] and written["modified_at"] != h.read_dict.return_value.get(
+        "modified_at"
+    )
+    assert written["module_name"] == "t1.py"  # the rest of the manifest is kept
+    emit.assert_called_once_with("tool", "cccc-3333")
+
+
+def test_set_module_holds_the_write_lock():
+    h = _handler()
+    svc = ToolsService(h)
+    svc.set_module("t1", "x")
+    h.write_lock.assert_called_once_with("cccc-3333")
+    h.read_lock.assert_not_called()
+
+
+def test_set_module_emits_nothing_when_rejected():
+    h = _handler()
+    h.read_dict.return_value = {"uuid": "cccc-3333", "name": "t1", "packaging_format": "mcp"}
+    svc = ToolsService(h)
+    with patch("skillberry_store.services.tools_service.emit_content_updated") as emit:
+        with pytest.raises(ValueError):
+            svc.set_module("t1", "x")
+    emit.assert_not_called()
+    h.write_dict.assert_not_called()
+
+
+def test_the_npx_digest_changes_after_set_module(tmp_path):
+    """Regression test for the npx bug (§11.4): the archive cache is keyed on
+    modified_at, so a module edit that did not bump it kept publishing the
+    old digest, and ``npx skills update`` never delivered the change."""
+    from skillberry_store.modules.object_handler import ObjectHandler
+    from skillberry_store.tools import publish as pub
+
+    tools = ObjectHandler(str(tmp_path / "tools"), "tool")
+    tool_uuid = "aaaaaaaa-0000-4000-8000-000000000001"
+    tools.write_dict(
+        tool_uuid,
+        {
+            "uuid": tool_uuid,
+            "name": "fill",
+            "module_name": "fill.py",
+            "programming_language": "python",
+            "modified_at": "2024-01-01T00:00:00+00:00",
+        },
+    )
+    tools.write_file(tool_uuid, "fill.py", "def fill():\n    return 1\n")
+    skill = {
+        "uuid": "s1",
+        "name": "pdf",
+        "description": "Fill PDF forms",
+        "modified_at": "2024-01-01T00:00:00+00:00",
+        "tool_uuids": [tool_uuid],
+        "snippet_uuids": [],
+    }
+
+    class Gatherer:
+        """gather_export_inputs over the real tool handler, as SkillsService does."""
+
+        def gather_export_inputs(self, uuid):
+            tool = tools.read_dict(tool_uuid)
+            module = tools.read_file(tool_uuid, "fill.py", raw_content=True)
+            return dict(skill), [dict(tool)], [], {"fill": module}
+
+    cache = pub.ArtifactCache()
+    before = pub.build_entry(Gatherer(), "s1", "pdf", cache=cache).digest
+    svc = ToolsService(tools)
+    with patch("skillberry_store.services.tools_service.emit_content_updated"):
+        svc.set_module(tool_uuid, "def fill():\n    return 2\n")
+    after = pub.build_entry(Gatherer(), "s1", "pdf", cache=cache).digest
+    assert after != before

@@ -1,7 +1,7 @@
 // Copyright 2025 IBM Corp.
 // Licensed under the Apache License, Version 2.0
 
-import { useState, useMemo } from 'react';
+import { useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { getTagColor } from '../utils/tagColors';
@@ -33,18 +33,15 @@ import {
   TextArea,
   FormSelect,
   FormSelectOption,
-  Select,
-  SelectOption,
-  SelectList,
-  MenuToggle,
-  MenuToggleElement,
   ExpandableSection,
   CodeBlock,
   CodeBlockCode,
 } from '@patternfly/react-core';
 import { EditIcon, TrashIcon, ConnectedIcon, DisconnectedIcon, DownloadIcon } from '@patternfly/react-icons';
 import { vmcpApi, skillsApi } from '@/services/api';
-import type { VMCPServer } from '@/types';
+import type { UpdatePolicy, VMCPServer } from '@/types';
+import { SkillBindingPicker } from '../components/SkillBindingPicker';
+import { ServedVersionPanel } from '../components/ServedVersionPanel';
 
 export function VMCPServerDetailPage() {
   const { uuid } = useParams<{ uuid: string }>();
@@ -62,16 +59,14 @@ export function VMCPServerDetailPage() {
     state: 'approved' as 'unknown' | 'any' | 'new' | 'checked' | 'approved',
     tags: [] as string[],
     port: undefined as number | undefined,
-    skill_uuid: '',
+    skill_uuid_or_name: '',
+    update_policy: 'auto' as UpdatePolicy,
     extra: {} as Record<string, any>,
   });
   const [tagInput, setTagInput] = useState('');
   const [extraInput, setExtraInput] = useState('{}');
   const [editError, setEditError] = useState('');
   
-  // Skill selection state
-  const [isSkillSelectOpen, setIsSkillSelectOpen] = useState(false);
-  const [skillSearchTerm, setSkillSearchTerm] = useState('');
   
   // Prompt content state
   const [promptContents, setPromptContents] = useState<Record<string, any>>({});
@@ -85,12 +80,6 @@ export function VMCPServerDetailPage() {
 
   // MCP Client connection
   const mcpClient = useMCPClient(server?.port, server?.name || '');
-
-  // Fetch all skills for the dropdown
-  const { data: allSkills } = useQuery({
-    queryKey: ['skills'],
-    queryFn: skillsApi.list,
-  });
 
   // Fetch the specific skill details if skill_uuid is present
   const { data: attachedSkill } = useQuery({
@@ -126,39 +115,6 @@ export function VMCPServerDetailPage() {
     },
   });
 
-  // Filter skills based on search term
-  const filteredSkills = useMemo(() => {
-    if (!allSkills) return [];
-    if (!skillSearchTerm) return allSkills;
-    const lowerSearch = skillSearchTerm.toLowerCase();
-    return allSkills.filter(skill =>
-      skill.name.toLowerCase().includes(lowerSearch) ||
-      skill.description?.toLowerCase().includes(lowerSearch)
-    );
-  }, [allSkills, skillSearchTerm]);
-
-  const handleSelectSkill = (_event: any, value: string | number | undefined) => {
-    if (typeof value === 'string') {
-      const selectedSkill = allSkills?.find(s => s.uuid === value);
-      if (selectedSkill) {
-        setEditedServer({
-          ...editedServer,
-          skill_uuid: selectedSkill.uuid,
-        });
-        setSkillSearchTerm('');
-        setIsSkillSelectOpen(false);
-      }
-    }
-  };
-
-  const handleClearSkill = () => {
-    setEditedServer({
-      ...editedServer,
-      skill_uuid: '',
-    });
-    setSkillSearchTerm('');
-  };
-
   const handleEditClick = () => {
     if (server) {
       setEditedServer({
@@ -168,11 +124,12 @@ export function VMCPServerDetailPage() {
         state: server.state || 'approved',
         tags: server.tags || [],
         port: server.port,
-        skill_uuid: server.skill_uuid || '',
+        // The edit form sends the reference, not skill_uuid (the version served).
+        skill_uuid_or_name: server.skill_uuid_or_name || server.skill_uuid || '',
+        update_policy: server.update_policy || 'auto',
         extra: server.extra || {},
       });
       setExtraInput(JSON.stringify(server.extra || {}, null, 2));
-      setSkillSearchTerm('');
       setIsEditModalOpen(true);
     }
   };
@@ -454,6 +411,11 @@ export function VMCPServerDetailPage() {
             </DescriptionList>
           </CardBody>
         </Card>
+
+        {/* What is served, and any update waiting (docs/update-channel.md §11.9) */}
+        <div style={{ marginTop: '1rem' }}>
+          <ServedVersionPanel kind="vmcp" server={server} skillName={attachedSkill?.name} />
+        </div>
 
         {server.runtime && (
           <Card style={{ marginTop: '1rem' }}>
@@ -794,77 +756,15 @@ export function VMCPServerDetailPage() {
               placeholder="Leave empty for auto-assignment"
             />
           </FormGroup>
-          <FormGroup label="Skill" fieldId="server-skill">
-            <Text component="small" style={{ display: 'block', marginBottom: '0.5rem', color: '#6a6e73' }}>
-              Search and select a skill to expose via this VMCP server
-            </Text>
-            <Select
-              id="server-skill-select"
-              isOpen={isSkillSelectOpen}
-              selected={null}
-              onSelect={handleSelectSkill}
-              onOpenChange={(isOpen) => setIsSkillSelectOpen(isOpen)}
-              toggle={(toggleRef: React.Ref<MenuToggleElement>) => (
-                <MenuToggle
-                  ref={toggleRef}
-                  onClick={() => setIsSkillSelectOpen(!isSkillSelectOpen)}
-                  isExpanded={isSkillSelectOpen}
-                  style={{ width: '100%' }}
-                >
-                  {editedServer.skill_uuid
-                    ? (allSkills?.find(s => s.uuid === editedServer.skill_uuid)?.name || editedServer.skill_uuid)
-                    : 'Select a skill...'}
-                </MenuToggle>
-              )}
-            >
-              <SelectList style={{ maxHeight: '300px', overflowY: 'auto' }}>
-                <TextInput
-                  type="search"
-                  value={skillSearchTerm}
-                  onChange={(_, value) => setSkillSearchTerm(value)}
-                  placeholder="Search skills..."
-                  style={{ padding: '0.5rem', borderBottom: '1px solid #d2d2d2' }}
-                />
-                {filteredSkills.length === 0 ? (
-                  <SelectOption isDisabled>
-                    {skillSearchTerm ? 'No skills found' : 'Start typing to search...'}
-                  </SelectOption>
-                ) : (
-                  filteredSkills.map((skill) => (
-                    <SelectOption key={skill.uuid} value={skill.uuid}>
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
-                        <div style={{ fontWeight: 'bold' }}>{skill.name}</div>
-                        <div style={{ fontSize: '0.85em', color: '#6a6e73', fontFamily: 'monospace' }}>
-                          UUID: {skill.uuid}
-                        </div>
-                        {skill.description && (
-                          <div style={{ fontSize: '0.9em', color: '#6a6e73' }}>
-                            {skill.description}
-                          </div>
-                        )}
-                      </div>
-                    </SelectOption>
-                  ))
-                )}
-              </SelectList>
-            </Select>
-            {editedServer.skill_uuid && (
-              <div style={{ marginTop: '0.5rem' }}>
-                <Button
-                  variant="plain"
-                  onClick={handleClearSkill}
-                  style={{
-                    padding: '0.25rem 0.5rem',
-                    backgroundColor: '#e7f1fa',
-                    border: '1px solid #bee1f4',
-                    borderRadius: '3px',
-                  }}
-                >
-                  {allSkills?.find(s => s.uuid === editedServer.skill_uuid)?.name || editedServer.skill_uuid} ✕
-                </Button>
-              </div>
-            )}
-          </FormGroup>
+          <SkillBindingPicker
+            idPrefix="edit-vmcp-binding"
+            value={editedServer.skill_uuid_or_name}
+            policy={editedServer.update_policy}
+            onChange={({ skill_uuid_or_name }) =>
+              setEditedServer(current => ({ ...current, skill_uuid_or_name }))
+            }
+            onPolicyChange={update_policy => setEditedServer(current => ({ ...current, update_policy }))}
+          />
           <FormGroup label="Tags" fieldId="server-tags">
             <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.5rem' }}>
               <TextInput

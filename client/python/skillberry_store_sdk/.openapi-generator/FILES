@@ -9,6 +9,7 @@ docs/AnthropicSkillGeneratorApi.md
 docs/AskRunspaceApi.md
 docs/AuthApi.md
 docs/CheckRequest.md
+docs/CliApi.md
 docs/ContentType.md
 docs/CreateSnippetRequest.md
 docs/CreatorApi.md
@@ -56,6 +57,8 @@ docs/ToolParamsSchema.md
 docs/ToolReturnsSchema.md
 docs/ToolSchema.md
 docs/ToolsApi.md
+docs/UpdatePolicy.md
+docs/UpdateToolModuleRequest.md
 docs/ValidationError.md
 docs/VmcpServersApi.md
 docs/VnfsServersApi.md
@@ -71,6 +74,7 @@ skillberry_store_sdk/api/admin_api.py
 skillberry_store_sdk/api/anthropic_skill_generator_api.py
 skillberry_store_sdk/api/ask_runspace_api.py
 skillberry_store_sdk/api/auth_api.py
+skillberry_store_sdk/api/cli_api.py
 skillberry_store_sdk/api/creator_api.py
 skillberry_store_sdk/api/dast_api.py
 skillberry_store_sdk/api/dedupe_api.py
@@ -127,6 +131,8 @@ skillberry_store_sdk/models/snippet_schema.py
 skillberry_store_sdk/models/tool_params_schema.py
 skillberry_store_sdk/models/tool_returns_schema.py
 skillberry_store_sdk/models/tool_schema.py
+skillberry_store_sdk/models/update_policy.py
+skillberry_store_sdk/models/update_tool_module_request.py
 skillberry_store_sdk/models/validation_error.py
 skillberry_store_sdk/models/who_am_i_response.py
 skillberry_store_sdk/py.typed
@@ -139,6 +145,7 @@ test/test_anthropic_skill_generator_api.py
 test/test_ask_runspace_api.py
 test/test_auth_api.py
 test/test_check_request.py
+test/test_cli_api.py
 test/test_content_type.py
 test/test_create_snippet_request.py
 test/test_creator_api.py
@@ -186,6 +193,8 @@ test/test_tool_params_schema.py
 test/test_tool_returns_schema.py
 test/test_tool_schema.py
 test/test_tools_api.py
+test/test_update_policy.py
+test/test_update_tool_module_request.py
 test/test_validation_error.py
 test/test_vmcp_servers_api.py
 test/test_vnfs_servers_api.py

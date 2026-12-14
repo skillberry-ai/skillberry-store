@@ -24,11 +24,13 @@ vi.mock('react-router-dom', async () => {
 vi.mock('@/services/api', () => ({
   vmcpApi: {
     get: vi.fn(),
+    applyUpdate: vi.fn(),
     update: vi.fn(),
     delete: vi.fn(),
   },
   skillsApi: {
     list: vi.fn(),
+    get: vi.fn(() => Promise.resolve({ uuid: 'skill-uuid', name: 'test-skill', description: '' })),
   },
 }));
 

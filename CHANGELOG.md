@@ -263,6 +263,107 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   editing the config afterwards still needs only a restart. See
   `docs/design/login-banner.md`.
 
+- **vNFS and vMCP servers take a skill by name or by UUID, and a name follows
+  the skill.** The new request field `skill_uuid_or_name` takes a reference like
+  every other `uuid_or_name` in the store, and its form decides the binding: a
+  **name follows** the skill's latest version, a **UUID pins** that exact version.
+  A second new field, `update_policy`, says when a change is applied: `auto` (the
+  default) applies it at once; `notify` holds it as pending (see below). An update
+  that omits it keeps the stored policy.
+
+  Records and responses gain the served state: `served_uuid`, `served_digest`
+  (a content digest of what is served), `served_at`, `follow_status` (`ok`, or
+  `skill_not_found` when a followed name no longer exists, in which case the
+  server serves nothing) and `pending_uuid` / `pending_digest`. The create
+  response includes `served_uuid` and `follow_status`.
+
+  `skill_uuid` keeps working: in a request it is a **deprecated alias** of
+  `skill_uuid_or_name`; in a response it is still the version the server serves,
+  so the `skill_uuid` list filter finds a follower by the version it serves. A
+  client that GETs a server and PUTs it back with `skill_uuid` unchanged does not
+  turn a follower into a pinned server. Sending two different references is a
+  `400`; a reference that matches no skill is now a `404` instead of a silently
+  empty server.
+
+  Only a pinned server protects its skill from deletion. A follower registers no
+  dependency, so deleting the latest version of a followed skill is allowed and
+  acts as a rollback. See `docs/update-channel.md`.
+
+- **vNFS and vMCP servers refresh themselves when their skill changes.** A vNFS
+  follower serves a new version of its skill as soon as it is created; deleting
+  the latest version rolls it back to the previous one, and deleting the last
+  version leaves it serving nothing with `follow_status: skill_not_found`. Both
+  followers and pinned servers pick up in-place edits of the version they serve,
+  including edits to its tools and snippets. The new tree is written to a fresh
+  directory and swapped in atomically, so a reader sees the old tree or the new one,
+  never a mix, and files removed upstream disappear. GET reports `served_path`, the
+  current version directory, and each version carries a `.sbs-version.json` marker
+  at the mount root naming the version it is.
+
+  A periodic sweep catches changes that emit no event (a restore, a purge, a
+  script): every `SBS_FOLLOW_RECONCILE_INTERVAL` seconds (default `60`, `0`
+  disables it), each server is checked against its skill, at the cost of one export
+  build when nothing changed. A Prometheus counter,
+  `sts_service_vnfs_reconcile_counter{result}`, counts the checks by outcome.
+
+  **`update_policy=notify` and apply-update.** A `notify` server records a change as
+  pending (`pending_uuid`, `pending_digest`) and keeps serving what it served, also
+  across an update of its other fields and across a restart, until
+  `POST /vnfs_servers/{uuid_or_name}/apply-update` (`sbs apply-vnfs-server-update`)
+  applies what the skill reference resolves to now. It answers
+  `{applied, served_uuid, served_digest, follow_status}`, with `applied: false` when
+  there was nothing to apply; it needs the `update` verb on the server, so no access
+  control configuration changes. Two things are applied at once whatever the
+  policy: deleting the version being served (the server moves to the latest
+  remaining version, or serves nothing), and an update that changes the skill
+  reference. One limitation: if the served version is edited in place while the
+  server is down, its old content no longer exists, so a restart serves the current
+  content and logs a warning.
+
+  **vMCP servers follow their skill the same way**, with the same `notify` policy
+  and `POST /vmcp_servers/{uuid_or_name}/apply-update`
+  (`sbs apply-vmcp-server-update`). A change to the served tools or prompts (a new
+  version, or an in-place edit of the skill, a tool or a snippet) is swapped in
+  inside the running server: no restart, the port is kept, connected MCP sessions
+  stay usable, and their next `tools/list` or `prompts/list` returns the new
+  surface. A tool call already running finishes on the version it started with. A
+  version that changes only the skill's instructions does not touch a vMCP, which
+  serves tools and prompts but not `SKILL.md`. The Prometheus counter is
+  `sts_service_vmcp_reconcile_counter{result}`. Under `notify`, the tool list and
+  manifests are held back but tool code is not: an in-place module edit runs at
+  once, because execution reads the module when the tool is called.
+
+  **Connected MCP clients are told.** After a swap, every session that has listed
+  or called anything gets `notifications/tools/list_changed` and
+  `notifications/prompts/list_changed`, and vMCP servers now advertise
+  `listChanged: true` for tools and prompts. Under `notify`, a pending change sends
+  a `notifications/message` (level `info`) naming the pending version. This is best
+  effort: a client that ignores these sees the change on its next list call or
+  reconnect.
+
+  **In the UI**, the vNFS and vMCP create dialogs and edit forms choose between
+  "Follow the latest version of a skill (by name)" and "Pin a specific version",
+  and set the update policy. Follow mode lists each skill name once; pin mode lists
+  every version, newest first, with the latest one marked. The detail pages show
+  what is served ("Follows pdf" or "Pinned to pdf @ …", the served version and
+  digest), warn when a followed skill no longer exists, and offer **Apply update**
+  when a change is pending; the button is disabled for a user without `update`
+  on the server, from a new per-caller `update_editable` field on the server's GET.
+  The list pages label each server "Follows" or "Pinned", and "Update available"
+  while a change waits.
+
+  **The Python SDK is regenerated**: `create_*_server` / `update_*_server` take
+  `skill_uuid_or_name` and `update_policy` (the new `UpdatePolicy` model), and
+  `VnfsServersApi.apply_vnfs_server_update` / `VmcpServersApi.apply_vmcp_server_update`
+  are new. The regeneration also brings in two endpoints the committed SDK had
+  missed: `CliApi` (the CLI download) and `ToolsApi.update_tool_module`.
+
+  **NFS servers refresh mounted clients in place**, without restarting the server:
+  every existing mount is updated and new mounts see the current version. A client
+  holding a handle to a file that was removed gets a stale-handle error, never a
+  different file. A restart of the server (an update, or a store restart) still
+  invalidates every handle, as before, so NFS clients must remount after one.
+
 ### Breaking
 
 - **The sbs console script is gone from the Python SDK.**
@@ -386,6 +487,11 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **A name stored in a vMCP server's `skill_uuid` now follows that name.** Such a
+  record, written before `skill_uuid_or_name` existed, is migrated on load to
+  `skill_uuid_or_name=<name>`, so after a restart it serves the name's latest
+  version and keeps following it. A UUID in `skill_uuid` stays pinned, as before.
+
 - **`GET /health` now reports the boot stage, and `GET /health/ready` answers 503
   instead of 500 while initialising.** The probes were unusable as a deployment
   health check. `/health` returned a constant `{"status": "healthy"}` that said
@@ -489,6 +595,28 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   by hand against a running store.
 
 ### Fixed
+
+- **Updating a vNFS or vMCP server without changing its port no longer fails at
+  random with "Port N is not available".** Stopping the old server can leave its
+  port in TIME_WAIT (cheroot connects to its own listener to unblock it), and the
+  port check bound without `SO_REUSEADDR`, unlike the servers themselves, so it
+  refused a port the new server could have bound. The check now refuses only a
+  live listener.
+- **A vMCP server whose record holds a skill name comes back with its tools after
+  a restart.** Server load read the skill with a UUID-only lookup, so such a server
+  restarted with no tools. A vNFS server created with a skill name now exports the
+  skill; it used to fail to start. `StoreAPI.start_vmcp` now delegates to the
+  service instead of duplicating it.
+- **`PUT /tools/{uuid_or_name}/module` now counts as a change to the tool.** It
+  bumps the tool's `modified_at` and emits `content_updated:tool`, like
+  `PUT /tools/{uuid_or_name}`. The npx archive cache is keyed on `modified_at`, so
+  the npx index kept publishing the old digest after a module edit, and
+  `npx skills update` never delivered it.
+- **Editing a vNFS or vMCP server in the UI no longer leaks a server and its port.**
+  The UI sends no `name` on update, and the update stored `name: null`; the
+  running server was then registered under a key that the next update or delete
+  could not find, so it was never stopped. An update that omits `name` now keeps
+  the stored name.
 
 - **A Claude Code agent handed the store's MCP URL can now use it under access
   control.** Two independent things were broken, so fixing either alone left it

@@ -232,10 +232,32 @@ No authorization required
 
 Health Check
 
-Health check endpoint.
+Liveness probe — 200 for as long as the process can serve HTTP.
+
+This is the endpoint an external platform health check should point at:
+Render's health check path, a Kubernetes ``livenessProbe``, an ALB
+target group. It answers 200 from the moment the server binds — *while*
+startup work is still running — and it never raises. A probe that
+returns 5xx during a normal boot is indistinguishable from a crash, so
+the platform restarts the instance, and the boot it interrupted never
+gets to finish. That restart loop is the failure this shape exists to
+prevent.
+
+Progress is reported in the body rather than through the status code:
+
+- ``stage``: ``initializing`` while any startup gate is still open,
+  ``operational`` once they are all closed.
+- ``checks``: the individual gates, so a slow one can be named.
+- ``uptime_seconds``: how long this process has been up.
+
+A client that needs semantic search (the UI) waits for
+``stage == "operational"``. A client that only needs to know the process
+is alive reads nothing but the status code. ``/health/ready`` keeps the
+stricter, traffic-gating contract.
 
 Returns:
-    dict: Health status of the service.
+    dict: ``status`` (always ``"healthy"``), ``stage``, ``checks``,
+    ``uptime_seconds`` — always with HTTP 200.
 
 ### Example
 
@@ -376,13 +398,27 @@ No authorization required
 
 Readiness Check
 
-Readiness check endpoint - verifies all description stores are initialized.
+Readiness probe — 200 only once the store can serve content requests.
+
+Gates on the description stores and on the semantic encoder warmup.
+Without the latter, the first request that triggers an embedding races
+the background warmup and both pay the model cold-load (download + onnx
+session build) at once.
+
+Use this to gate *traffic*: a Kubernetes ``readinessProbe``, a load
+balancer, a test harness waiting before it starts asserting. Do NOT use
+it as a platform health check — it is non-2xx by design during a normal
+boot, and a platform that restarts on that will never let the boot
+finish. Point those at ``/health``, which reports the same ``stage`` and
+``checks`` with a 200.
 
 Returns:
-    dict: Readiness status with details about each object type (HTTP 200 when ready).
+    dict: ``status`` (``"ready"``), ``stage``, ``checks``,
+    ``uptime_seconds``.
 
 Raises:
-    HTTPException: 500 status when still initializing.
+    HTTPException: 503 while still initializing, with ``Retry-After``
+        and the same ``stage``/``checks`` payload under ``detail``.
 
 ### Example
 

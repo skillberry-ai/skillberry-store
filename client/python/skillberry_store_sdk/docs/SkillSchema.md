@@ -18,6 +18,7 @@ Name | Type | Description | Notes
 **modified_at** | **str** |  | [optional] 
 **tool_uuids** | **List[str]** | Ordered list of tool UUIDs that comprise this skill | [optional] 
 **snippet_uuids** | **List[str]** | Ordered list of snippet UUIDs that comprise this skill | [optional] 
+**npx_publish** | **bool** |  | [optional] 
 
 ## Example
 

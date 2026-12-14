@@ -1,7 +1,7 @@
 // Copyright 2025 IBM Corp.
 // Licensed under the Apache License, Version 2.0
 
-import { useState, useMemo } from 'react';
+import { useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { getTagColor } from '../utils/tagColors';
@@ -30,11 +30,6 @@ import {
   TextArea,
   FormSelect,
   FormSelectOption,
-  Select,
-  SelectOption,
-  SelectList,
-  MenuToggle,
-  MenuToggleElement,
   Radio,
   CodeBlock,
   CodeBlockCode,
@@ -42,7 +37,9 @@ import {
 } from '@patternfly/react-core';
 import { EditIcon, TrashIcon } from '@patternfly/react-icons';
 import { vnfsApi, skillsApi } from '@/services/api';
-import type { VNFSServer } from '@/types';
+import type { UpdatePolicy, VNFSServer } from '@/types';
+import { SkillBindingPicker } from '../components/SkillBindingPicker';
+import { ServedVersionPanel } from '../components/ServedVersionPanel';
 
 export function VNFSServerDetailPage() {
   const { uuid } = useParams<{ uuid: string }>();
@@ -59,7 +56,8 @@ export function VNFSServerDetailPage() {
     state: 'approved' as 'unknown' | 'any' | 'new' | 'checked' | 'approved',
     tags: [] as string[],
     port: undefined as number | undefined,
-    skill_uuid: '',
+    skill_uuid_or_name: '',
+    update_policy: 'auto' as UpdatePolicy,
     protocol: 'webdav',
     extra: {} as Record<string, any>,
   });
@@ -67,18 +65,10 @@ export function VNFSServerDetailPage() {
   const [extraInput, setExtraInput] = useState('{}');
   const [editError, setEditError] = useState('');
 
-  const [isSkillSelectOpen, setIsSkillSelectOpen] = useState(false);
-  const [skillSearchTerm, setSkillSearchTerm] = useState('');
-
   const { data: server, isLoading, error } = useQuery({
     queryKey: ['vnfs-servers', uuid],
     queryFn: () => vnfsApi.get(uuid!),
     enabled: !!uuid,
-  });
-
-  const { data: allSkills } = useQuery({
-    queryKey: ['skills'],
-    queryFn: skillsApi.list,
   });
 
   // Fetch the specific skill details if skill_uuid is present
@@ -113,31 +103,6 @@ export function VNFSServerDetailPage() {
     },
   });
 
-  const filteredSkills = useMemo(() => {
-    if (!allSkills) return [];
-    if (!skillSearchTerm) return allSkills;
-    const lower = skillSearchTerm.toLowerCase();
-    return allSkills.filter(s =>
-      s.name.toLowerCase().includes(lower) || s.description?.toLowerCase().includes(lower)
-    );
-  }, [allSkills, skillSearchTerm]);
-
-  const handleSelectSkill = (_event: any, value: string | number | undefined) => {
-    if (typeof value === 'string') {
-      const selected = allSkills?.find(s => s.uuid === value);
-      if (selected) {
-        setEditedServer({ ...editedServer, skill_uuid: selected.uuid });
-        setSkillSearchTerm('');
-        setIsSkillSelectOpen(false);
-      }
-    }
-  };
-
-  const handleClearSkill = () => {
-    setEditedServer({ ...editedServer, skill_uuid: '' });
-    setSkillSearchTerm('');
-  };
-
   const handleEditClick = () => {
     if (server) {
       setEditedServer({
@@ -147,12 +112,13 @@ export function VNFSServerDetailPage() {
         state: server.state || 'approved',
         tags: server.tags || [],
         port: server.port,
-        skill_uuid: server.skill_uuid || '',
+        // The edit form sends the reference, not skill_uuid (the version served).
+        skill_uuid_or_name: server.skill_uuid_or_name || server.skill_uuid || '',
+        update_policy: server.update_policy || 'auto',
         protocol: server.protocol || 'webdav',
         extra: server.extra || {},
       });
       setExtraInput(JSON.stringify(server.extra || {}, null, 2));
-      setSkillSearchTerm('');
       setIsEditModalOpen(true);
     }
   };
@@ -370,6 +336,11 @@ export function VNFSServerDetailPage() {
           </CardBody>
         </Card>
 
+        {/* What is served, and any update waiting (docs/update-channel.md §11.9) */}
+        <div style={{ marginTop: '1rem' }}>
+          <ServedVersionPanel kind="vnfs" server={server} skillName={attachedSkill?.name} />
+        </div>
+
         {/* Runtime Information */}
         {server.running && (
           <Card style={{ marginTop: '1rem' }}>
@@ -395,6 +366,14 @@ export function VNFSServerDetailPage() {
                     <DescriptionListTerm>Export Path</DescriptionListTerm>
                     <DescriptionListDescription>
                       <Text component="small" style={{ fontFamily: 'monospace' }}>{server.export_path}</Text>
+                    </DescriptionListDescription>
+                  </DescriptionListGroup>
+                )}
+                {server.served_path && (
+                  <DescriptionListGroup>
+                    <DescriptionListTerm>Served Path</DescriptionListTerm>
+                    <DescriptionListDescription>
+                      <Text component="small" style={{ fontFamily: 'monospace' }}>{server.served_path}</Text>
                     </DescriptionListDescription>
                   </DescriptionListGroup>
                 )}
@@ -471,58 +450,15 @@ export function VNFSServerDetailPage() {
       >
         {editError && <Alert variant="danger" title="Error" isInline style={{ marginBottom: '1rem' }}>{editError}</Alert>}
         <Form>
-          <FormGroup label="Skill" fieldId="edit-server-skill">
-            <Select
-              id="edit-server-skill-select"
-              isOpen={isSkillSelectOpen}
-              selected={null}
-              onSelect={handleSelectSkill}
-              onOpenChange={(isOpen) => setIsSkillSelectOpen(isOpen)}
-              toggle={(toggleRef: React.Ref<MenuToggleElement>) => (
-                <MenuToggle ref={toggleRef} onClick={() => setIsSkillSelectOpen(!isSkillSelectOpen)} isExpanded={isSkillSelectOpen} style={{ width: '100%' }}>
-                  {editedServer.skill_uuid
-                    ? (allSkills?.find(s => s.uuid === editedServer.skill_uuid)?.name || editedServer.skill_uuid)
-                    : 'Select a skill...'}
-                </MenuToggle>
-              )}
-            >
-              <SelectList style={{ maxHeight: '300px', overflowY: 'auto' }}>
-                <TextInput
-                  type="search"
-                  value={skillSearchTerm}
-                  onChange={(_, value) => setSkillSearchTerm(value)}
-                  placeholder="Search skills..."
-                  style={{ padding: '0.5rem', borderBottom: '1px solid #d2d2d2' }}
-                />
-                {filteredSkills.length === 0 ? (
-                  <SelectOption isDisabled>{skillSearchTerm ? 'No skills found' : 'Start typing to search...'}</SelectOption>
-                ) : (
-                  filteredSkills.map(skill => (
-                    <SelectOption key={skill.uuid} value={skill.uuid}>
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
-                        <div style={{ fontWeight: 'bold' }}>{skill.name}</div>
-                        <div style={{ fontSize: '0.85em', color: '#6a6e73', fontFamily: 'monospace' }}>
-                          UUID: {skill.uuid}
-                        </div>
-                        {skill.description && (
-                          <div style={{ fontSize: '0.9em', color: '#6a6e73' }}>
-                            {skill.description}
-                          </div>
-                        )}
-                      </div>
-                    </SelectOption>
-                  ))
-                )}
-              </SelectList>
-            </Select>
-            {editedServer.skill_uuid && (
-              <div style={{ marginTop: '0.5rem' }}>
-                <Button variant="plain" onClick={handleClearSkill} style={{ padding: '0.25rem 0.5rem', backgroundColor: '#e7f1fa', border: '1px solid #bee1f4', borderRadius: '3px' }}>
-                  {allSkills?.find(s => s.uuid === editedServer.skill_uuid)?.name || editedServer.skill_uuid} ✕
-                </Button>
-              </div>
-            )}
-          </FormGroup>
+          <SkillBindingPicker
+            idPrefix="edit-vnfs-binding"
+            value={editedServer.skill_uuid_or_name}
+            policy={editedServer.update_policy}
+            onChange={({ skill_uuid_or_name }) =>
+              setEditedServer(current => ({ ...current, skill_uuid_or_name }))
+            }
+            onPolicyChange={update_policy => setEditedServer(current => ({ ...current, update_policy }))}
+          />
           <FormGroup label="Protocol" isRequired fieldId="edit-server-protocol">
             <div style={{ display: 'flex', gap: '1.5rem' }}>
               <Radio id="edit-protocol-webdav" name="edit-protocol" label="WebDAV" value="webdav" isChecked={editedServer.protocol === 'webdav'} onChange={() => setEditedServer({ ...editedServer, protocol: 'webdav' })} />

@@ -27,7 +27,8 @@ _SKILL_FOLDER = os.path.join(_RESOURCES_DIR, "sample_skill")
 
 # Runtime-only fields stripped by the backup endpoint; not expected to survive restore.
 _VMCP_RUNTIME_FIELDS = {"running", "runtime"}
-_VNFS_RUNTIME_FIELDS = {"running", "export_path"}
+# served_path: the current version directory under export_path (docs/update-channel.md §11.6.1).
+_VNFS_RUNTIME_FIELDS = {"running", "export_path", "served_path"}
 
 
 # ─── helpers ──────────────────────────────────────────────────────────────────

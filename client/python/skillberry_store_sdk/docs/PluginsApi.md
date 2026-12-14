@@ -2306,6 +2306,16 @@ Enable or disable a plugin
 
 Toggle a plugin's admin enablement (global, persisted, live).
 
+Enabling also records the acting tenant as the plugin's **owner
+tenant** — the identity its autonomous work runs as (plugin-identity
+§5.1, P1). This endpoint already requires ``plugins:update``, and "the
+tenant that enabled it" is the closest real record of ownership the
+store has: plugins are discovered from entry points and instantiated
+before any tenant exists.
+
+In ``mode: disabled`` there is no subject on the request, so nothing is
+recorded — the enablement toggle behaves exactly as before.
+
 Args:
     plugin_name: Name/slug of the plugin
     body: {"enabled": bool}

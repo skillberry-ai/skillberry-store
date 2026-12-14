@@ -4,6 +4,7 @@ All URIs are relative to *http://localhost*
 
 Method | HTTP request | Description
 ------------- | ------------- | -------------
+[**apply_vmcp_server_update**](VmcpServersApi.md#apply_vmcp_server_update) | **POST** /vmcp_servers/{uuid_or_name}/apply-update | Apply Vmcp Server Update
 [**create_vmcp_server**](VmcpServersApi.md#create_vmcp_server) | **POST** /vmcp_servers/ | Create Vmcp Server
 [**delete_vmcp_server**](VmcpServersApi.md#delete_vmcp_server) | **DELETE** /vmcp_servers/{uuid_or_name} | Delete Vmcp Server
 [**get_vmcp_server**](VmcpServersApi.md#get_vmcp_server) | **GET** /vmcp_servers/{uuid_or_name} | Get Vmcp Server
@@ -14,8 +15,93 @@ Method | HTTP request | Description
 [**vmcp_server_facets**](VmcpServersApi.md#vmcp_server_facets) | **GET** /facets/vmcp_servers | Vmcp Server Facets
 
 
+# **apply_vmcp_server_update**
+> object apply_vmcp_server_update(uuid_or_name)
+
+Apply Vmcp Server Update
+
+Apply the latest version of the server's skill now.
+
+For a server with ``update_policy=notify``, a detected change waits as
+pending (``pending_uuid``) until this is called. It applies what the
+skill reference resolves to now, swapping the served tools and prompts
+in place: the port and connected sessions are kept. See
+docs/update-channel.md §11.8.
+
+Args:
+    uuid_or_name: The UUID or name of the virtual MCP server.
+
+Returns:
+    dict: ``applied`` (false when nothing needed applying, or the server
+    is not running), ``served_uuid``, ``served_digest`` and
+    ``follow_status``.
+
+Raises:
+    HTTPException: 404 if server not found, 500 for other errors.
+
+### Example
+
+
+```python
+import skillberry_store_sdk
+from skillberry_store_sdk.rest import ApiException
+from pprint import pprint
+
+# Defining the host is optional and defaults to http://localhost
+# See configuration.py for a list of all supported configuration parameters.
+configuration = skillberry_store_sdk.Configuration(
+    host = "http://localhost"
+)
+
+
+# Enter a context with an instance of the API client
+with skillberry_store_sdk.ApiClient(configuration) as api_client:
+    # Create an instance of the API class
+    api_instance = skillberry_store_sdk.VmcpServersApi(api_client)
+    uuid_or_name = 'uuid_or_name_example' # str | 
+
+    try:
+        # Apply Vmcp Server Update
+        api_response = api_instance.apply_vmcp_server_update(uuid_or_name)
+        print("The response of VmcpServersApi->apply_vmcp_server_update:\n")
+        pprint(api_response)
+    except Exception as e:
+        print("Exception when calling VmcpServersApi->apply_vmcp_server_update: %s\n" % e)
+```
+
+
+
+### Parameters
+
+
+Name | Type | Description  | Notes
+------------- | ------------- | ------------- | -------------
+ **uuid_or_name** | **str**|  | 
+
+### Return type
+
+**object**
+
+### Authorization
+
+No authorization required
+
+### HTTP request headers
+
+ - **Content-Type**: Not defined
+ - **Accept**: application/json
+
+### HTTP response details
+
+| Status code | Description | Response headers |
+|-------------|-------------|------------------|
+**200** | Successful Response |  -  |
+**422** | Validation Error |  -  |
+
+[[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
+
 # **create_vmcp_server**
-> object create_vmcp_server(name=name, uuid=uuid, version=version, description=description, state=state, tags=tags, extra=extra, parent=parent, created_at=created_at, modified_at=modified_at, port=port, skill_uuid=skill_uuid)
+> object create_vmcp_server(name=name, uuid=uuid, version=version, description=description, state=state, tags=tags, extra=extra, parent=parent, created_at=created_at, modified_at=modified_at, port=port, skill_uuid_or_name=skill_uuid_or_name, skill_uuid=skill_uuid, update_policy=update_policy)
 
 Create Vmcp Server
 
@@ -25,14 +111,16 @@ Creates a virtual MCP server that exposes a skill's tools and snippets
 through the MCP protocol on a specified port.
 
 Args:
-    vmcp: Virtual MCP server metadata conforming to VmcpSchema (name, skill_uuid, port, etc.).
+    vmcp: Virtual MCP server metadata conforming to VmcpSchema (name, skill_uuid_or_name, port, etc.).
     request: FastAPI request object for extracting environment context.
 
 Returns:
     dict: Success message with server name, UUID, and assigned port.
 
 Raises:
-    HTTPException: 409 if server already exists or port conflict, 500 for other errors.
+    HTTPException: 400 if skill_uuid_or_name and skill_uuid name different
+        skills, 404 if the skill reference is unknown, 409 if server
+        already exists or port conflict, 500 for other errors.
 
 ### Example
 
@@ -64,11 +152,13 @@ with skillberry_store_sdk.ApiClient(configuration) as api_client:
     created_at = 'created_at_example' # str | ISO 8601 timestamp when created (optional)
     modified_at = 'modified_at_example' # str | ISO 8601 timestamp when last modified (optional)
     port = 56 # int | Port on which the virtual MCP server is running. If None, an available port will be auto-assigned. (optional)
-    skill_uuid = 'skill_uuid_example' # str | UUID of the skill registered with the virtual MCP server (optional)
+    skill_uuid_or_name = 'skill_uuid_or_name_example' # str | The skill this server serves, by name or UUID. A name follows the latest version of that skill; a UUID pins that exact version. (optional)
+    skill_uuid = 'skill_uuid_example' # str | Deprecated request alias of skill_uuid_or_name. In a response, the UUID of the skill version this server currently serves. (optional)
+    update_policy = skillberry_store_sdk.UpdatePolicy() # UpdatePolicy | When a change to the served skill is applied: 'auto' (the default) applies it at once; 'notify' holds it as pending until apply-update is called. Omitted on update keeps the current policy. (optional)
 
     try:
         # Create Vmcp Server
-        api_response = api_instance.create_vmcp_server(name=name, uuid=uuid, version=version, description=description, state=state, tags=tags, extra=extra, parent=parent, created_at=created_at, modified_at=modified_at, port=port, skill_uuid=skill_uuid)
+        api_response = api_instance.create_vmcp_server(name=name, uuid=uuid, version=version, description=description, state=state, tags=tags, extra=extra, parent=parent, created_at=created_at, modified_at=modified_at, port=port, skill_uuid_or_name=skill_uuid_or_name, skill_uuid=skill_uuid, update_policy=update_policy)
         print("The response of VmcpServersApi->create_vmcp_server:\n")
         pprint(api_response)
     except Exception as e:
@@ -93,7 +183,9 @@ Name | Type | Description  | Notes
  **created_at** | **str**| ISO 8601 timestamp when created | [optional] 
  **modified_at** | **str**| ISO 8601 timestamp when last modified | [optional] 
  **port** | **int**| Port on which the virtual MCP server is running. If None, an available port will be auto-assigned. | [optional] 
- **skill_uuid** | **str**| UUID of the skill registered with the virtual MCP server | [optional] 
+ **skill_uuid_or_name** | **str**| The skill this server serves, by name or UUID. A name follows the latest version of that skill; a UUID pins that exact version. | [optional] 
+ **skill_uuid** | **str**| Deprecated request alias of skill_uuid_or_name. In a response, the UUID of the skill version this server currently serves. | [optional] 
+ **update_policy** | [**UpdatePolicy**](.md)| When a change to the served skill is applied: &#39;auto&#39; (the default) applies it at once; &#39;notify&#39; holds it as pending until apply-update is called. Omitted on update keeps the current policy. | [optional] 
 
 ### Return type
 
@@ -539,7 +631,7 @@ No authorization required
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
 # **update_vmcp_server**
-> object update_vmcp_server(uuid_or_name, name=name, uuid=uuid, version=version, description=description, state=state, tags=tags, extra=extra, parent=parent, created_at=created_at, modified_at=modified_at, port=port, skill_uuid=skill_uuid)
+> object update_vmcp_server(uuid_or_name, name=name, uuid=uuid, version=version, description=description, state=state, tags=tags, extra=extra, parent=parent, created_at=created_at, modified_at=modified_at, port=port, skill_uuid_or_name=skill_uuid_or_name, skill_uuid=skill_uuid, update_policy=update_policy)
 
 Update Vmcp Server
 
@@ -557,7 +649,9 @@ Returns:
     dict: Success message with server name and port.
 
 Raises:
-    HTTPException: 404 if server not found, 500 for other errors.
+    HTTPException: 400 if skill_uuid_or_name and skill_uuid name different
+        skills, 404 if the server or a newly set skill reference is not
+        found, 500 for other errors.
 
 ### Example
 
@@ -590,11 +684,13 @@ with skillberry_store_sdk.ApiClient(configuration) as api_client:
     created_at = 'created_at_example' # str | ISO 8601 timestamp when created (optional)
     modified_at = 'modified_at_example' # str | ISO 8601 timestamp when last modified (optional)
     port = 56 # int | Port on which the virtual MCP server is running. If None, an available port will be auto-assigned. (optional)
-    skill_uuid = 'skill_uuid_example' # str | UUID of the skill registered with the virtual MCP server (optional)
+    skill_uuid_or_name = 'skill_uuid_or_name_example' # str | The skill this server serves, by name or UUID. A name follows the latest version of that skill; a UUID pins that exact version. (optional)
+    skill_uuid = 'skill_uuid_example' # str | Deprecated request alias of skill_uuid_or_name. In a response, the UUID of the skill version this server currently serves. (optional)
+    update_policy = skillberry_store_sdk.UpdatePolicy() # UpdatePolicy | When a change to the served skill is applied: 'auto' (the default) applies it at once; 'notify' holds it as pending until apply-update is called. Omitted on update keeps the current policy. (optional)
 
     try:
         # Update Vmcp Server
-        api_response = api_instance.update_vmcp_server(uuid_or_name, name=name, uuid=uuid, version=version, description=description, state=state, tags=tags, extra=extra, parent=parent, created_at=created_at, modified_at=modified_at, port=port, skill_uuid=skill_uuid)
+        api_response = api_instance.update_vmcp_server(uuid_or_name, name=name, uuid=uuid, version=version, description=description, state=state, tags=tags, extra=extra, parent=parent, created_at=created_at, modified_at=modified_at, port=port, skill_uuid_or_name=skill_uuid_or_name, skill_uuid=skill_uuid, update_policy=update_policy)
         print("The response of VmcpServersApi->update_vmcp_server:\n")
         pprint(api_response)
     except Exception as e:
@@ -620,7 +716,9 @@ Name | Type | Description  | Notes
  **created_at** | **str**| ISO 8601 timestamp when created | [optional] 
  **modified_at** | **str**| ISO 8601 timestamp when last modified | [optional] 
  **port** | **int**| Port on which the virtual MCP server is running. If None, an available port will be auto-assigned. | [optional] 
- **skill_uuid** | **str**| UUID of the skill registered with the virtual MCP server | [optional] 
+ **skill_uuid_or_name** | **str**| The skill this server serves, by name or UUID. A name follows the latest version of that skill; a UUID pins that exact version. | [optional] 
+ **skill_uuid** | **str**| Deprecated request alias of skill_uuid_or_name. In a response, the UUID of the skill version this server currently serves. | [optional] 
+ **update_policy** | [**UpdatePolicy**](.md)| When a change to the served skill is applied: &#39;auto&#39; (the default) applies it at once; &#39;notify&#39; holds it as pending until apply-update is called. Omitted on update keeps the current policy. | [optional] 
 
 ### Return type
 

@@ -3,6 +3,7 @@
 
 """Exporter for converting Skillberry skills to Anthropic skill format."""
 
+import hashlib
 import io
 import logging
 import zipfile
@@ -403,6 +404,19 @@ def build_deterministic_zip(files: Dict[str, bytes]) -> bytes:
     return buf.getvalue()
 
 
+def tree_digest(files: Dict[str, bytes]) -> str:
+    """Content digest of an exported file tree, as served by vNFS.
+
+    ``files`` is the mapping :func:`build_skill_files` returns, which is exactly
+    what :func:`write_skill_files` writes. Hashing the deterministic zip of it
+    makes the digest independent of dict order and of file mtimes, so the same
+    content always yields the same digest (docs/update-channel.md §11.3). The
+    npx archive digest is deliberately not reused: npx renames the frontmatter
+    ``name``, strips the ``<name>/`` prefix and adds ``metadata``.
+    """
+    return "sha256:" + hashlib.sha256(build_deterministic_zip(files)).hexdigest()
+
+
 def strip_skill_prefix(files: Dict[str, bytes], skill_name: str) -> Dict[str, bytes]:
     """Re-root ``files`` so ``SKILL.md`` sits at the archive root.
 
@@ -467,6 +481,38 @@ def export_skill_to_anthropic_format(
     return build_deterministic_zip(files)
 
 
+def build_skill_files(
+    skill: Dict[str, Any],
+    tools: List[Dict[str, Any]],
+    snippets: List[Dict[str, Any]],
+    tool_modules: Optional[Dict[str, str]] = None,
+) -> Dict[str, bytes]:
+    """Build the file tree a vNFS server serves for ``skill``.
+
+    The first half of :func:`export_skill_to_directory`, split out so that one
+    build feeds both :func:`tree_digest` and :func:`write_skill_files`. An empty
+    ``skill`` (no skill bound, or the bound skill no longer exists) builds an
+    empty tree rather than failing.
+
+    Returns:
+        ``{relative_path: content_bytes}``, every path under ``<skill_name>/``.
+    """
+    if not skill:
+        return {}
+    return _build_file_structure(skill, tools, snippets, tool_modules)
+
+
+def write_skill_files(files: Dict[str, bytes], output_dir: str) -> None:
+    """Write a tree built by :func:`build_skill_files` under ``output_dir``."""
+    from pathlib import Path
+
+    Path(output_dir).mkdir(parents=True, exist_ok=True)
+    for rel_path, content in files.items():
+        dest = Path(output_dir) / rel_path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(content)
+
+
 def export_skill_to_directory(
     skill: Dict[str, Any],
     tools: List[Dict[str, Any]],
@@ -486,10 +532,6 @@ def export_skill_to_directory(
         output_dir: Destination directory path (created if absent)
         tool_modules: Dictionary mapping tool names to module content
     """
-    from pathlib import Path
-
-    files = _build_file_structure(skill, tools, snippets, tool_modules)
-    for rel_path, content in files.items():
-        dest = Path(output_dir) / rel_path
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(content)
+    write_skill_files(
+        build_skill_files(skill, tools, snippets, tool_modules), output_dir
+    )
